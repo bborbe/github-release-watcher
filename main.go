@@ -31,6 +31,7 @@ import (
 	libsentry "github.com/bborbe/sentry"
 	"github.com/bborbe/service"
 	libtime "github.com/bborbe/time"
+	"github.com/getsentry/sentry-go"
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -53,6 +54,7 @@ type application struct {
 	Owner          string           `required:"true"  arg:"owner"           env:"OWNER"               usage:"GitHub owner / org to scan (e.g. bborbe)"`
 	RepoAllowlist  string           `required:"false" arg:"repo-allowlist"  env:"REPO_ALLOWLIST"      usage:"Comma-separated host-qualified repo allowlist (host/owner/repo); empty = allow-all within owner"`
 	PollInterval   string           `required:"false" arg:"poll-interval"   env:"POLL_INTERVAL"       usage:"Poll interval (Go duration)"                                                                                                                                                                                                                                                   default:"10m"`
+	RunOnce        bool             `required:"true"  arg:"run-once"        env:"RUN_ONCE"            usage:"run one poll cycle, then exit"                                                                                                                                                                                                                                                 default:"false"`
 	CursorPath     string           `required:"false" arg:"cursor-path"     env:"CURSOR_PATH"         usage:"Cursor persistence path (mount a PVC)"                                                                                                                                                                                                                                         default:"/data/cursor.json"`
 	KafkaBrokers   libkafka.Brokers `required:"true"  arg:"kafka-brokers"   env:"KAFKA_BROKERS"       usage:"Comma-separated Kafka broker list"`
 	AppID          int64            `required:"false" arg:"app-id"          env:"APP_ID"              usage:"GitHub App ID (preferred auth path)"`
@@ -74,7 +76,7 @@ type application struct {
 }
 
 //nolint:funlen // wires Run from validated config — extracting any chunk hurts readability without reducing complexity. 82 lines, 2 over the 80-line cap.
-func (a *application) Run(ctx context.Context, _ libsentry.Client) error {
+func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) error {
 	pollInterval, err := time.ParseDuration(a.PollInterval)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "parse poll interval %q", a.PollInterval)
@@ -148,6 +150,42 @@ func (a *application) Run(ctx context.Context, _ libsentry.Client) error {
 		dispatcher,
 	)
 
+	poll := func(ctx context.Context) error {
+		glog.V(2).Infof("poll cycle start stage=%s", a.Stage)
+		// skipSHAUnchanged=false: the interval-driven loop is the canonical
+		// dedup-engaged path. A forced cycle reaches Poll through exactly two
+		// entry points, both via the /trigger handler's command publish
+		// (spec 071): the `?force=true` query param, and a command published
+		// with {"force":true} — which is what the github-release-repo-trigger
+		// skill's `--force` flag sends. A bare /trigger, and that skill's
+		// default `{}` payload, both mean force=false, i.e. the dedup-engaged
+		// scan — an operator reading only "force comes from /trigger" would
+		// expect otherwise. scope="" = full scan.
+		return w.Poll(ctx, false, "")
+	}
+
+	if a.RunOnce {
+		// One poll cycle only. service.Run is CancelOnFirstFinishWait, so
+		// returning here tears the HTTP server and consumers down and the
+		// process exits 0 — the shape a Kubernetes Job needs. A failure is
+		// reported to Sentry and then returned, so the Job fails with its
+		// reason recorded rather than only an exit code; this deliberately
+		// does not go through pollLoop, which would loop instead of returning.
+		glog.V(2).Infof("run-once enabled => single poll cycle")
+		if err := poll(ctx); err != nil {
+			sentryClient.CaptureException(
+				err,
+				&sentry.EventHint{
+					Context:           ctx,
+					OriginalException: err,
+				},
+				sentry.NewScope(),
+			)
+			return err
+		}
+		return nil
+	}
+
 	// HTTP-side sender backs the /trigger handler.
 	triggerReleaseCheckSender := factory.CreateTriggerReleaseCheckCommandSender(
 		ctx,
@@ -188,20 +226,6 @@ func (a *application) Run(ctx context.Context, _ libsentry.Client) error {
 		"maintainer-watcher-github-release starting stage=%s owner=%s interval=%s listen=%s schema=%s",
 		a.Stage, a.Owner, a.PollInterval, a.Listen, lib.GithubReleaserV1SchemaID,
 	)
-
-	poll := func(ctx context.Context) error {
-		glog.V(2).Infof("poll cycle start stage=%s", a.Stage)
-		// skipSHAUnchanged=false: the interval-driven loop is the canonical
-		// dedup-engaged path. A forced cycle reaches Poll through exactly two
-		// entry points, both via the /trigger handler's command publish
-		// (spec 071): the `?force=true` query param, and a command published
-		// with {"force":true} — which is what the github-release-repo-trigger
-		// skill's `--force` flag sends. A bare /trigger, and that skill's
-		// default `{}` payload, both mean force=false, i.e. the dedup-engaged
-		// scan — an operator reading only "force comes from /trigger" would
-		// expect otherwise. scope="" = full scan.
-		return w.Poll(ctx, false, "")
-	}
 
 	// Order: poll → HTTP → command consumer (spec 067 AC 9: three run.Funcs).
 	return run.CancelOnFirstFinish(ctx,
