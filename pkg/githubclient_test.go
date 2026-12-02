@@ -817,4 +817,52 @@ var _ = Describe("pkg.GitHubClient", func() {
 			Expect(contentsCalls).To(Equal(2))
 		})
 	})
+
+	Describe("GetMasterSHA conditional request", func() {
+		It("reuses the cached head on a 304 and issues no fresh GetBranch", func() {
+			// The lever that reaches the ≤948 burn bar: an unchanged branch
+			// answers 304, which GitHub does not bill against the primary rate
+			// limit. The first call has no ETag and must fetch unconditionally;
+			// the second must send If-None-Match and take the 304 path without a
+			// second unconditional request.
+			var branchCalls int
+			var conditionalHits int
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/repos/bborbe/example/branches/master" {
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprintf(w, `{"message":"Not Found"}`)
+						return
+					}
+					branchCalls++
+					if r.Header.Get("If-None-Match") == `"etag-1"` {
+						conditionalHits++
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", `"etag-1"`)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"name":"master","commit":{"sha":"abc123"}}`)
+				}),
+			)
+			defer server.Close()
+
+			client := pkg.NewGitHubClient(server.Client(), "")
+			Expect(pkg.SetBaseURL(client, server.URL+"/")).NotTo(HaveOccurred())
+			repo := pkg.Repo{Owner: "bborbe", Name: "example", DefaultBranch: "master"}
+
+			first, err := client.GetMasterSHA(ctx, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(first).To(Equal("abc123"))
+			Expect(conditionalHits).To(Equal(0), "the first call has no ETag yet")
+
+			second, err := client.GetMasterSHA(ctx, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second).To(Equal("abc123"))
+			Expect(conditionalHits).To(Equal(1),
+				"the second call must send If-None-Match and take the 304 path")
+			Expect(branchCalls).To(Equal(2),
+				"one unconditional + one conditional request; no fallback")
+		})
+	})
 })

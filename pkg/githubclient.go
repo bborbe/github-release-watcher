@@ -150,6 +150,7 @@ func NewGitHubClient(httpClient *http.Client, apiBaseURL string) GitHubClient {
 	c := &githubClient{
 		content: map[contentKey]contentEntry{},
 		heads:   map[string]string{},
+		etags:   map[string]string{},
 	}
 	inner := httpClient.Transport
 	if inner == nil {
@@ -208,6 +209,7 @@ type githubClient struct {
 	contentMu sync.Mutex
 	content   map[contentKey]contentEntry
 	heads     map[string]string // owner/name -> head SHA of the default branch
+	etags     map[string]string // owner/name -> ETag of the default branch's GetBranch response
 }
 
 type contentKey struct {
@@ -447,7 +449,28 @@ func (c *githubClient) GetMasterSHA(ctx context.Context, repo Repo) (string, err
 			repo.Name,
 		)
 	}
-	branch, _, err := c.client.Repositories.GetBranch(
+	sha, err := c.branchHead(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	c.setHead(repo, sha)
+	return sha, nil
+}
+
+// branchHead returns the head SHA of repo's default branch. When a previous
+// response left an ETag, it issues a conditional GET (If-None-Match): an
+// unchanged branch answers 304, which GitHub does not charge against the
+// primary rate limit, so a steady-state cycle spends no GetBranch calls at all.
+// Any error on the conditional path — including a 304 with no cached head —
+// falls back to the unconditional typed call, so a broken ETag path degrades to
+// today's behaviour instead of failing the cycle.
+func (c *githubClient) branchHead(ctx context.Context, repo Repo) (string, error) {
+	if etag, ok := c.etag(repo); ok && etag != "" {
+		if sha, err := c.conditionalBranchHead(ctx, repo, etag); err == nil {
+			return sha, nil
+		}
+	}
+	branch, resp, err := c.client.Repositories.GetBranch(
 		ctx,
 		repo.Owner,
 		repo.Name,
@@ -464,9 +487,67 @@ func (c *githubClient) GetMasterSHA(ctx context.Context, repo Repo) (string, err
 			repo.DefaultBranch,
 		)
 	}
-	sha := branch.GetCommit().GetSHA()
-	c.setHead(repo, sha)
-	return sha, nil
+	c.setETag(repo, resp.Header.Get("ETag"))
+	return branch.GetCommit().GetSHA(), nil
+}
+
+// conditionalBranchHead issues GetBranch with If-None-Match. It returns the
+// cached head on 304 and the fresh head (persisting the new ETag) on 200. The
+// caller falls back to the unconditional typed call on any error, so a
+// misbehaving conditional path never breaks a cycle.
+func (c *githubClient) conditionalBranchHead(
+	ctx context.Context,
+	repo Repo,
+	etag string,
+) (string, error) {
+	req, err := c.client.NewRequest(
+		http.MethodGet,
+		"repos/"+repo.Owner+"/"+repo.Name+"/branches/"+repo.DefaultBranch,
+		nil,
+	)
+	if err != nil {
+		return "", errors.Wrapf(
+			ctx,
+			err,
+			"build conditional branch request %s/%s@%s",
+			repo.Owner,
+			repo.Name,
+			repo.DefaultBranch,
+		)
+	}
+	req.Header.Set("If-None-Match", etag)
+	var branch gogithub.Branch
+	resp, err := c.client.Do(ctx, req, &branch)
+	if resp != nil && resp.StatusCode == http.StatusNotModified {
+		if sha, ok := c.head(repo); ok {
+			return sha, nil
+		}
+		return "", errors.Errorf(
+			ctx,
+			"304 without cached head %s/%s@%s",
+			repo.Owner,
+			repo.Name,
+			repo.DefaultBranch,
+		)
+	}
+	if err != nil {
+		return "", err
+	}
+	c.setETag(repo, resp.Header.Get("ETag"))
+	return branch.GetCommit().GetSHA(), nil
+}
+
+func (c *githubClient) setETag(repo Repo, etag string) {
+	c.contentMu.Lock()
+	c.etags[repoKey(repo)] = etag
+	c.contentMu.Unlock()
+}
+
+func (c *githubClient) etag(repo Repo) (string, bool) {
+	c.contentMu.Lock()
+	defer c.contentMu.Unlock()
+	etag, ok := c.etags[repoKey(repo)]
+	return etag, ok
 }
 
 func (c *githubClient) GetLatestReleaseTag(ctx context.Context, repo Repo) (string, error) {

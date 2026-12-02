@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- fix: cache the default-branch head with a conditional (`If-None-Match`) request, so an unchanged branch answers 304 — which GitHub does not bill against the primary rate limit — and a steady-state cycle spends no `GetBranch` call. `GetBranch` was the one per-repo call the head-SHA content cache could not skip, so this is the lever that cuts the per-cycle GitHub API burn back under the bar. A conditional-request failure falls back to the unconditional typed call, and 304 responses are no longer logged as non-2xx (they are the expected, benign conditional outcome, not an error)
+
 ## v0.15.0
 
 - feat: add `RUN_ONCE` — the service runs exactly one poll cycle and returns, so `service.Run`'s `CancelOnFirstFinishWait` tears the process down and it exits 0; lets the component run as a Kubernetes Job instead of holding a pod around the clock. A failure is reported to Sentry and returned, so the Job fails with its reason recorded rather than only an exit code
