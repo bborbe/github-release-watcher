@@ -34,9 +34,12 @@ func logNon2xxV2(line string) {
 const non2xxPeekBytes = 4096
 
 // logNon2xxResponse emits one line for a response whose status is outside
-// 200-299 — 3xx included, so a redirect hop or a 304 is logged too — carrying
-// the signals needed to tell primary-quota exhaustion from secondary rate
-// limiting. Nothing is emitted for a 2xx.
+// 200-299 — 3xx included, so a redirect hop is logged too — carrying the
+// signals needed to tell primary-quota exhaustion from secondary rate limiting.
+// Nothing is emitted for a 2xx, and nothing for a 304: a 304 is the expected,
+// benign outcome of GetMasterSHA's conditional request (it is not billed
+// against the primary rate limit), so logging it would emit one line per
+// unchanged repo per cycle and pollute the non-2xx metric the alert reads.
 //
 // Only the first non2xxPeekBytes of the body are read. The body handed back to
 // the caller is that prefix followed by the unread remainder of the original
@@ -44,6 +47,9 @@ const non2xxPeekBytes = 4096
 // re-surfaces on the caller's own read, after the prefix.
 func logNon2xxResponse(req *http.Request, resp *http.Response, log func(string)) {
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		return
+	}
+	if resp.StatusCode == http.StatusNotModified {
 		return
 	}
 	var prefix []byte

@@ -58,7 +58,7 @@ var _ = Describe("non-2xx response logging", func() {
 		},
 		Entry("200 emits nothing", http.StatusOK, false),
 		Entry("204 emits nothing", http.StatusNoContent, false),
-		Entry("304 emits a line", http.StatusNotModified, true),
+		Entry("304 emits nothing (conditional-request success)", http.StatusNotModified, false),
 		Entry("403 emits a line", http.StatusForbidden, true),
 		Entry("404 emits a line", http.StatusNotFound, true),
 		Entry("429 emits a line", http.StatusTooManyRequests, true),
@@ -194,13 +194,13 @@ var _ = Describe("non-2xx response logging", func() {
 	It("logs body=absent when the response has no body", func() {
 		logNon2xxResponse(
 			newNon2xxRequest(),
-			&http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}},
+			&http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}},
 			sink,
 		)
 		Expect(lines).To(HaveLen(1))
 		Expect(
 			lines[0],
-		).To(HaveSuffix(" status=304 resource=absent remaining=absent retry_after=absent body=absent"))
+		).To(HaveSuffix(" status=500 resource=absent remaining=absent retry_after=absent body=absent"))
 	})
 
 	It("logs absent for a nil request and for a request without a URL", func() {
