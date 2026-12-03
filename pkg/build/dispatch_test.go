@@ -399,3 +399,60 @@ var _ = Describe("ImageReference", func() {
 			To(Equal("docker.io/bborbe/example:latest"))
 	})
 })
+
+var _ = Describe("Result.Handled", func() {
+	It("treats a created Job as handled", func() {
+		Expect(build.Result{JobName: "build-example-v1-2-3-20260101-000000-abcd"}.
+			Handled()).To(BeTrue())
+	})
+
+	It("treats a settled skip as handled", func() {
+		for _, r := range []build.Reason{
+			build.ReasonNoAutoBuild,
+			build.ReasonImageExists,
+			build.ReasonJobExists,
+		} {
+			Expect(build.Result{Reason: r}.Handled()).To(BeTrue(), "reason %s", r)
+		}
+	})
+
+	It("treats a fault skip and a cap deferral as not handled", func() {
+		for _, r := range []build.Reason{
+			build.ReasonNoBuildConfig,
+			build.ReasonUnknownDestination,
+			build.ReasonNoBuildManifest,
+			build.ReasonUnrenderedToken,
+			build.ReasonRegistryUnreachable,
+			build.ReasonBuildCapReached,
+		} {
+			Expect(build.Result{Reason: r}.Handled()).To(BeFalse(), "reason %s", r)
+		}
+	})
+
+	It("classifies every reason in AvailableReasons", func() {
+		// A new reason defaults to "not handled", which is the safe direction
+		// but a silent one: it would retry forever with no test noticing. This
+		// pins the set so adding a reason forces a classification.
+		settled := map[build.Reason]struct{}{
+			build.ReasonNoAutoBuild: {},
+			build.ReasonImageExists: {},
+			build.ReasonJobExists:   {},
+		}
+		fault := map[build.Reason]struct{}{
+			build.ReasonNoBuildConfig:       {},
+			build.ReasonUnknownDestination:  {},
+			build.ReasonNoBuildManifest:     {},
+			build.ReasonUnrenderedToken:     {},
+			build.ReasonRegistryUnreachable: {},
+			build.ReasonBuildCapReached:     {},
+		}
+		Expect(len(settled) + len(fault)).To(Equal(len(build.AvailableReasons)))
+		for _, r := range build.AvailableReasons {
+			_, isSettled := settled[r]
+			_, isFault := fault[r]
+			Expect(isSettled || isFault).To(BeTrue(), "unclassified reason %s", r)
+			Expect(build.Result{Reason: r}.Handled()).To(Equal(isSettled),
+				"Handled disagrees with the classification for %s", r)
+		}
+	})
+})

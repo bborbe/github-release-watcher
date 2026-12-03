@@ -215,9 +215,8 @@ type Result struct {
 	// JobName is the created (or already-running) Job's name; empty when no
 	// Job was involved.
 	JobName string
-	// Reason is the skip or defer reason, empty when a Job was created. Values
-	// are the Reason* constants.
-	Reason string
+	// Reason is the skip or defer reason, empty when a Job was created.
+	Reason Reason
 }
 
 // Handled reports whether the tag's build state is settled, so a caller may
@@ -237,38 +236,53 @@ func (r Result) Handled() bool {
 	return false
 }
 
-// Dispatch and defer reasons. Every one of these is a nil error; only Handled
-// separates "settled" from "still owed a build".
+// Reason is the outcome of a dispatch that created no Job. Every value is a
+// nil error; only Result.Handled separates "settled" from "still owed a build".
+type Reason string
+
 const (
 	// ReasonNoAutoBuild means the repo has not opted into automatic builds.
-	ReasonNoAutoBuild = "no_auto_build"
+	ReasonNoAutoBuild Reason = "no_auto_build"
 	// ReasonNoBuildConfig means the repo's dockerBuild block cannot produce a Job.
-	ReasonNoBuildConfig = "no_build_config"
+	ReasonNoBuildConfig Reason = "no_build_config"
 	// ReasonUnknownDestination means the destination class is not resolvable.
-	ReasonUnknownDestination = "unknown_destination"
+	ReasonUnknownDestination Reason = "unknown_destination"
 	// ReasonNoBuildManifest means the repo carries no hack/build-job.yaml.
-	ReasonNoBuildManifest = "no_build_manifest"
+	ReasonNoBuildManifest Reason = "no_build_manifest"
 	// ReasonUnrenderedToken means the manifest asked for a value the renderer
 	// cannot supply — a template/renderer contract fault, not a finished build.
-	ReasonUnrenderedToken = "unrendered_token"
+	ReasonUnrenderedToken Reason = "unrendered_token"
 	// ReasonRegistryUnreachable means the pre-flight probe could not ask the
 	// registry. Fail closed: the image may or may not exist.
-	ReasonRegistryUnreachable = "registry_unreachable"
+	ReasonRegistryUnreachable Reason = "registry_unreachable"
 	// ReasonImageExists means the image is already published at this tag.
-	ReasonImageExists = "image_exists"
+	ReasonImageExists Reason = "image_exists"
 	// ReasonJobExists means a non-terminal Job for this tag is already running.
-	ReasonJobExists = "job-exists"
+	ReasonJobExists Reason = "job-exists"
 	// ReasonBuildCapReached means the cluster is at its concurrent-build cap;
 	// the next cycle retries.
-	ReasonBuildCapReached = "build_cap_reached"
+	ReasonBuildCapReached Reason = "build_cap_reached"
 )
+
+// AvailableReasons is the closed set of reasons a dispatch can report.
+var AvailableReasons = []Reason{
+	ReasonNoAutoBuild,
+	ReasonNoBuildConfig,
+	ReasonUnknownDestination,
+	ReasonNoBuildManifest,
+	ReasonUnrenderedToken,
+	ReasonRegistryUnreachable,
+	ReasonImageExists,
+	ReasonJobExists,
+	ReasonBuildCapReached,
+}
 
 // outcome is the internal step result, threaded from the gates to Dispatch so
 // the skip reason survives instead of being swallowed by a bool.
 type outcome struct {
 	job      batchv1.Job
 	imageRef string
-	reason   string
+	reason   Reason
 	proceed  bool
 }
 
@@ -360,7 +374,7 @@ func (d *dispatcher) prepare(
 		// image is absent, build it". Re-pushing an existing tag produces a
 		// mutable tag pointing at different content — the exact failure this
 		// guard exists to prevent.
-		d.deps.Metrics.IncFilterSkipped(ReasonRegistryUnreachable)
+		d.deps.Metrics.IncFilterSkipped(string(ReasonRegistryUnreachable))
 		glog.Warningf(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=registry_unreachable image=%s err=%v",
 			req.Repo,
@@ -372,7 +386,7 @@ func (d *dispatcher) prepare(
 		return outcome{reason: ReasonRegistryUnreachable}, nil
 	}
 	if exists {
-		d.deps.Metrics.IncFilterSkipped(ReasonImageExists)
+		d.deps.Metrics.IncFilterSkipped(string(ReasonImageExists))
 		glog.V(2).Infof(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=image_exists image=%s",
 			req.Repo, req.Ref(), trigger, imageRef,
@@ -482,7 +496,7 @@ func (d *dispatcher) admit(
 func (d *dispatcher) skip(
 	req Request,
 	trigger Trigger,
-	reason string,
+	reason Reason,
 ) outcome {
 	d.deps.Metrics.IncBuildDispatched("skipped")
 	glog.V(2).Infof(
