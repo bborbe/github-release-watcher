@@ -27,8 +27,15 @@ type TagBackstop interface {
 	// dispatched before. A tag need not carry a GitHub Release — the newest is
 	// chosen by committer epoch, not by the Releases API. lastBuiltTag is the
 	// cursor's record of the last tag this backstop handled. It returns the tag
-	// it dispatched, or "" when there was nothing new to do — the caller
-	// persists a non-empty return so the next cycle stays silent.
+	// it handled, or "" when the tag was not settled — the caller persists a
+	// non-empty return so the next cycle stays silent.
+	//
+	// "" covers two distinct cases, and both must leave the cursor alone:
+	// nothing new to do, and a dispatch that skipped for a fault reason
+	// (unrendered_token, no_build_manifest, no_build_config,
+	// unknown_destination, registry_unreachable) or deferred for the build cap.
+	// Those tags are still owed a build, so they are retried next cycle rather
+	// than recorded as done — see build.Result.Handled.
 	//
 	// It takes the Repo itself, not a key string. An earlier signature took
 	// repo.Key() and re-split it with repoFromKey, which cuts on the FIRST "/" —
@@ -79,12 +86,28 @@ func (b *tagBackstop) Poll(ctx context.Context, repo Repo, lastBuiltTag string) 
 	// loader and file fetcher, all of which cut on the first "/". The
 	// host-qualified Repo.Key() is the wrong form here and silently produces
 	// /repos/github.com/owner/name/... paths.
-	if err := b.dispatcher.Dispatch(
+	result, err := b.dispatcher.DispatchAndReport(
 		ctx,
 		build.Request{Repo: repo.String(), Tag: tag},
 		build.TriggerPoll,
-	); err != nil {
+	)
+	if err != nil {
 		return "", errors.Wrapf(ctx, err, "backstop dispatch repo=%s tag=%s", repo.Key(), tag)
+	}
+	if !result.Handled() {
+		// A skip that is not "handled" means the tag should have built and did
+		// not. Returning "" leaves the cursor alone so the next cycle retries;
+		// logging it as handled is what made a skipped tag indistinguishable
+		// from a built one and lost six releases on agent-sentry-issue-analyzer.
+		//
+		// Deliberately loud, not deduped: a fault skip is an operator-actionable
+		// state, and it repeats every cycle until someone fixes the manifest or
+		// the config. Silence would be the bug.
+		glog.V(2).Infof(
+			"github-release-watcher backstop skipped repo=%s ref=%s reason=%s",
+			repo.Key(), build.TagRefPrefix+tag, result.Reason,
+		)
+		return "", nil
 	}
 	glog.V(2).Infof(
 		"github-release-watcher backstop handled repo=%s ref=%s",

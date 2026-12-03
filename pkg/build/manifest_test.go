@@ -177,6 +177,139 @@ spec:
 		_, err := build.RenderJob(ctx, []byte("{not yaml"), renderParams())
 		Expect(err).To(HaveOccurred())
 	})
+
+	// Regression, 2026-12: `hack/build-cluster.sh` (the reference renderer)
+	// substitutes __DOCKER_REGISTRY__ and __NAMESPACE__; this package did not,
+	// so every repo whose manifest carried either token skipped with
+	// reason=unrendered_token and never published an image. Six release tags on
+	// bborbe/agent-sentry-issue-analyzer were lost this way.
+	It("renders the reference renderer's base-image registry token", func() {
+		raw := []byte(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+          args:
+            - --opt=build-arg:DOCKER_REGISTRY=__DOCKER_REGISTRY__
+`)
+		job, err := build.RenderJob(ctx, raw, renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Args).
+			To(Equal([]string{"--opt=build-arg:DOCKER_REGISTRY=docker.io"}))
+	})
+
+	It("honours an explicit docker registry instead of the default", func() {
+		raw := []byte(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+          args: ["--opt=build-arg:DOCKER_REGISTRY=__DOCKER_REGISTRY__"]
+`)
+		p := renderParams()
+		p.DockerRegistry = "docker.prod.nuke.benjamin-borbe.de:443"
+		job, err := build.RenderJob(ctx, raw, p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Args).
+			To(Equal([]string{
+				"--opt=build-arg:DOCKER_REGISTRY=docker.prod.nuke.benjamin-borbe.de:443",
+			}))
+	})
+
+	It("renders the reference renderer's namespace token", func() {
+		raw := []byte(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: __NAMESPACE__
+spec:
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+`)
+		job, err := build.RenderJob(ctx, raw, renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Namespace).To(Equal(build.DefaultBuildNamespace))
+	})
+
+	It("renders a manifest carrying both reference-only tokens", func() {
+		// The whole-manifest shape of bborbe/agent-pi, which carries both.
+		raw := []byte(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: __NAMESPACE__
+spec:
+  activeDeadlineSeconds: __DEADLINE_SECONDS__
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+          env:
+            - name: SOURCE_DATE_EPOCH
+              value: "__SOURCE_DATE_EPOCH__"
+          args:
+            - --ref=__REF__
+            - --repo=__REPO_URL__
+            - --dockerfile=__DOCKERFILE__
+            - --push=__PUSH__
+            - --secret=__PUSH_SECRET__
+            - --opt=build-arg:DOCKER_REGISTRY=__DOCKER_REGISTRY__
+`)
+		job, err := build.RenderJob(ctx, raw, renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Namespace).To(Equal(build.DefaultBuildNamespace))
+		Expect(job.Spec.Template.Spec.Containers[0].Args).To(ContainElement(
+			"--opt=build-arg:DOCKER_REGISTRY=docker.io",
+		))
+	})
+})
+
+var _ = Describe("token constants", func() {
+	It("declares every token exactly once and never as an alias", func() {
+		// A duplicate value means one substitution silently wins and the other
+		// token can never render — the failure mode is a skip, not a compile
+		// error, so it is pinned here instead.
+		tokens := []string{
+			build.TokenJobName,
+			build.TokenRepoURL,
+			build.TokenRef,
+			build.TokenTag,
+			build.TokenDockerfile,
+			build.TokenImage,
+			build.TokenPush,
+			build.TokenPushSecret,
+			build.TokenDeadlineSeconds,
+			build.TokenSourceDateEpoch,
+			build.TokenServicePath,
+			build.TokenContextPath,
+			build.TokenDockerfilePath,
+			build.TokenDockerRegistry,
+			build.TokenNamespace,
+			build.TokenNodeSelector,
+		}
+		seen := make(map[string]struct{}, len(tokens))
+		for _, t := range tokens {
+			Expect(t).To(MatchRegexp(`^__[A-Z0-9_]+__$`))
+			_, dup := seen[t]
+			Expect(dup).To(BeFalse(), "duplicate token %s", t)
+			seen[t] = struct{}{}
+		}
+		Expect(tokens).To(HaveLen(len(seen)))
+	})
 })
 
 var _ = Describe("NewJobName", func() {
