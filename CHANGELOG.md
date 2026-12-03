@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.15.4
 
 - fix: persist the content, head and ETag caches to the cursor PVC so RUN_ONCE reuses them across jobs. RUN_ONCE runs the watcher as a CronJob — a **fresh process every cycle** — so the in-memory content cache (`v0.14.1`) and ETag cache (`v0.15.1`) started empty each job and every repo was re-fetched: the prod job showed **230 `GetContents` 404s in one cycle** vs 58 non-2xx in **2 h** on the long-running StatefulSet, and the per-cycle burn rose instead of falling. `SetCachePath` loads the cache at startup and `SaveCache` writes it at cycle end, to `cache.json` beside the cursor — so the two cache levers survive the process restart
 
