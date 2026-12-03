@@ -25,6 +25,21 @@ type BuildDispatcher struct {
 	dispatchReturnsOnCall map[int]struct {
 		result1 error
 	}
+	DispatchAndReportStub        func(context.Context, build.Request, build.Trigger) (build.Result, error)
+	dispatchAndReportMutex       sync.RWMutex
+	dispatchAndReportArgsForCall []struct {
+		arg1 context.Context
+		arg2 build.Request
+		arg3 build.Trigger
+	}
+	dispatchAndReportReturns struct {
+		result1 build.Result
+		result2 error
+	}
+	dispatchAndReportReturnsOnCall map[int]struct {
+		result1 build.Result
+		result2 error
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
@@ -90,6 +105,72 @@ func (fake *BuildDispatcher) DispatchReturnsOnCall(i int, result1 error) {
 	fake.dispatchReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *BuildDispatcher) DispatchAndReport(arg1 context.Context, arg2 build.Request, arg3 build.Trigger) (build.Result, error) {
+	fake.dispatchAndReportMutex.Lock()
+	ret, specificReturn := fake.dispatchAndReportReturnsOnCall[len(fake.dispatchAndReportArgsForCall)]
+	fake.dispatchAndReportArgsForCall = append(fake.dispatchAndReportArgsForCall, struct {
+		arg1 context.Context
+		arg2 build.Request
+		arg3 build.Trigger
+	}{arg1, arg2, arg3})
+	stub := fake.DispatchAndReportStub
+	fakeReturns := fake.dispatchAndReportReturns
+	fake.recordInvocation("DispatchAndReport", []interface{}{arg1, arg2, arg3})
+	fake.dispatchAndReportMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *BuildDispatcher) DispatchAndReportCallCount() int {
+	fake.dispatchAndReportMutex.RLock()
+	defer fake.dispatchAndReportMutex.RUnlock()
+	return len(fake.dispatchAndReportArgsForCall)
+}
+
+func (fake *BuildDispatcher) DispatchAndReportCalls(stub func(context.Context, build.Request, build.Trigger) (build.Result, error)) {
+	fake.dispatchAndReportMutex.Lock()
+	defer fake.dispatchAndReportMutex.Unlock()
+	fake.DispatchAndReportStub = stub
+}
+
+func (fake *BuildDispatcher) DispatchAndReportArgsForCall(i int) (context.Context, build.Request, build.Trigger) {
+	fake.dispatchAndReportMutex.RLock()
+	defer fake.dispatchAndReportMutex.RUnlock()
+	argsForCall := fake.dispatchAndReportArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *BuildDispatcher) DispatchAndReportReturns(result1 build.Result, result2 error) {
+	fake.dispatchAndReportMutex.Lock()
+	defer fake.dispatchAndReportMutex.Unlock()
+	fake.DispatchAndReportStub = nil
+	fake.dispatchAndReportReturns = struct {
+		result1 build.Result
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *BuildDispatcher) DispatchAndReportReturnsOnCall(i int, result1 build.Result, result2 error) {
+	fake.dispatchAndReportMutex.Lock()
+	defer fake.dispatchAndReportMutex.Unlock()
+	fake.DispatchAndReportStub = nil
+	if fake.dispatchAndReportReturnsOnCall == nil {
+		fake.dispatchAndReportReturnsOnCall = make(map[int]struct {
+			result1 build.Result
+			result2 error
+		})
+	}
+	fake.dispatchAndReportReturnsOnCall[i] = struct {
+		result1 build.Result
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *BuildDispatcher) Invocations() map[string][][]interface{} {

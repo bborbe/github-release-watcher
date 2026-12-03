@@ -44,6 +44,11 @@ var _ = Describe("TagBackstop", func() {
 		ghClient = new(mocks.GitHubClient)
 		dispatcher = new(mocks.BuildDispatcher)
 		backstop = pkg.NewTagBackstop(ghClient, dispatcher)
+		// Default: the dispatch created a Job, so the tag is handled. Tests
+		// that care about a skip or a defer override this.
+		dispatcher.DispatchAndReportReturns(
+			build.Result{JobName: "build-example-v1-2-3-20260101-000000-abcd"}, nil,
+		)
 	})
 
 	It("dispatches the newest tag with the poll trigger on a cold cursor", func() {
@@ -54,8 +59,8 @@ var _ = Describe("TagBackstop", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.2.3"))
 
-		Expect(dispatcher.DispatchCallCount()).To(Equal(1))
-		_, req, trigger := dispatcher.DispatchArgsForCall(0)
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
+		_, req, trigger := dispatcher.DispatchAndReportArgsForCall(0)
 		Expect(req.Repo).To(Equal("bborbe/example"))
 		Expect(req.Tag).To(Equal("v1.2.3"))
 		Expect(trigger).To(Equal(build.TriggerPoll),
@@ -82,8 +87,8 @@ var _ = Describe("TagBackstop", func() {
 		Expect(listed).To(Equal(exampleRepo),
 			"the Repo must reach the client intact, never round-tripped through a string")
 
-		Expect(dispatcher.DispatchCallCount()).To(Equal(1))
-		_, req, _ := dispatcher.DispatchArgsForCall(0)
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
+		_, req, _ := dispatcher.DispatchAndReportArgsForCall(0)
 		Expect(req.Repo).To(Equal("bborbe/example"),
 			"build.Request.Repo is re-split by repoFromKey and must be the bare owner/name")
 	})
@@ -96,7 +101,7 @@ var _ = Describe("TagBackstop", func() {
 		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("dispatches a tag whose commit is newer than the last built one", func() {
@@ -169,7 +174,7 @@ var _ = Describe("TagBackstop", func() {
 		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("stops the scan between entries when the context is cancelled mid-scan", func() {
@@ -195,7 +200,7 @@ var _ = Describe("TagBackstop", func() {
 		Expect(err.Error()).To(ContainSubstring("cancelled"))
 		Expect(candidateCalls).To(Equal(1),
 			"the scan must stop before resolving the remaining entries")
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("stops the fallback scan when the context is cancelled", func() {
@@ -208,7 +213,7 @@ var _ = Describe("TagBackstop", func() {
 
 		_, err := backstop.Poll(cancelled, exampleRepo, "v1.2.3")
 		Expect(err).To(HaveOccurred())
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("dispatches the newest tag when the cursor names a tag that no longer exists", func() {
@@ -227,13 +232,15 @@ var _ = Describe("TagBackstop", func() {
 		tag, err := backstop.Poll(ctx, exampleRepo, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("propagates a dispatch failure without recording the tag", func() {
 		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.3": 200})
-		dispatcher.DispatchReturns(errors.Errorf(ctx, "cluster unreachable"))
+		dispatcher.DispatchAndReportReturns(
+			build.Result{}, errors.Errorf(ctx, "cluster unreachable"),
+		)
 
 		tag, err := backstop.Poll(ctx, exampleRepo, "")
 		Expect(err).To(HaveOccurred())
@@ -245,7 +252,7 @@ var _ = Describe("TagBackstop", func() {
 
 		_, err := backstop.Poll(ctx, exampleRepo, "")
 		Expect(err).To(HaveOccurred())
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("propagates a failure resolving the cursor's epoch", func() {
@@ -255,7 +262,7 @@ var _ = Describe("TagBackstop", func() {
 		_, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("epoch last built tag="))
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("propagates a failure resolving a candidate tag's epoch", func() {
@@ -272,7 +279,50 @@ var _ = Describe("TagBackstop", func() {
 		_, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("epoch candidate tag="))
-		Expect(dispatcher.DispatchCallCount()).To(Equal(0))
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
+	})
+
+	// Regression, 2026-12: a dispatch that skipped was a nil error, so Poll
+	// could not tell it from a build and returned the tag as handled — the
+	// cursor advanced and the tag was never retried. Six release tags on
+	// bborbe/agent-sentry-issue-analyzer were lost this way.
+	It("does not record a tag whose dispatch skipped for a fault", func() {
+		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
+		epochs(map[string]int64{"v1.2.3": 200})
+		dispatcher.DispatchAndReportReturns(
+			build.Result{Reason: build.ReasonUnrenderedToken}, nil,
+		)
+
+		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(BeEmpty(),
+			"a fault skip must leave the cursor alone so the next cycle retries")
+	})
+
+	It("does not record a tag the build cap deferred", func() {
+		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
+		epochs(map[string]int64{"v1.2.3": 200})
+		dispatcher.DispatchAndReportReturns(
+			build.Result{Reason: build.ReasonBuildCapReached}, nil,
+		)
+
+		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(BeEmpty(),
+			"a deferral is a queue, not a finished build")
+	})
+
+	It("records a tag whose image is already published", func() {
+		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
+		epochs(map[string]int64{"v1.2.3": 200})
+		dispatcher.DispatchAndReportReturns(
+			build.Result{Reason: build.ReasonImageExists}, nil,
+		)
+
+		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("v1.2.3"),
+			"an existing image is settled — retrying it every cycle is the spam this avoids")
 	})
 })
 

@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- fix: render `__DOCKER_REGISTRY__` and `__NAMESPACE__` — the two tokens the reference renderer (`hack/build-cluster.sh`) substitutes and this one did not. A repo whose `hack/build-job.yaml` carried either token skipped with `reason=unrendered_token` and never published an image; `bborbe/agent-sentry-issue-analyzer` and `bborbe/agent-pi` were both unbuildable this way. `DOCKER_REGISTRY` defaults to `docker.io` (the reference renderer's default) and is the base-image source, not the push target; `__NAMESPACE__` defaults to the build namespace
+- fix: a skipped dispatch is no longer reported as handled by the tag backstop. `Dispatcher.DispatchAndReport` reports the outcome, so `TagBackstop.Poll` logs `backstop skipped … reason=<reason>` and returns "" for a fault skip (`unrendered_token`, `no_build_manifest`, `no_build_config`, `unknown_destination`, `registry_unreachable`) or a `build_cap_reached` deferral, leaving the cursor alone so the next cycle retries. Previously every skip was a nil error, so the backstop logged `backstop handled` and advanced `LastBuiltTag`, and the tag was never retried — six release tags on `bborbe/agent-sentry-issue-analyzer` were lost this way
+
 ## v0.15.2
 
 - chore: update github.com/bborbe/agent to v0.150.0, github.com/bborbe/cqrs to v0.6.19, github.com/bborbe/http to v1.28.3, github.com/bborbe/k8s to v1.17.0, github.com/bborbe/kafka to v1.30.5, github.com/bborbe/kv to v1.21.32, github.com/bborbe/log to v1.7.11, github.com/bborbe/maintainer to v0.52.2, github.com/bborbe/parse to v1.12.10, github.com/bborbe/time to v1.27.31, github.com/onsi/ginkgo/v2 to v2.35.0

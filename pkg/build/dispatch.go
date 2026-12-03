@@ -97,7 +97,14 @@ type Dispatcher interface {
 	// build Job. A skip (no auto-build opt-in, no manifest, unrendered token,
 	// image already present, registry unreachable, cap reached) is a nil error
 	// — the cycle succeeded, it simply built nothing.
+	//
+	// Callers that persist a per-tag cursor must use DispatchAndReport: this
+	// method cannot tell "built" from "skipped", which is how a skipped tag
+	// came to be recorded as handled and never retried.
 	Dispatch(ctx context.Context, req Request, trigger Trigger) error
+	// DispatchAndReport is Dispatch plus what it did, so a caller that writes
+	// a cursor can advance it only when the tag is genuinely settled.
+	DispatchAndReport(ctx context.Context, req Request, trigger Trigger) (Result, error)
 }
 
 //counterfeiter:generate -o ../../mocks/build_manifest_loader.go --fake-name BuildManifestLoader . ManifestLoader
@@ -198,15 +205,115 @@ type dispatcher struct {
 // registry pre-flight, dedupe, cap, create. The registry check sits *after*
 // rendering because the image reference it needs is only knowable once the tag
 // has been substituted into the repo's own Job spec.
+// Result reports what a dispatch did.
+//
+// It exists because "no error" is not the same as "built": every skip is a nil
+// error, so a caller that treats nil as success records a tag as handled that
+// never produced an image. That is exactly how `agent-sentry-issue-analyzer`
+// lost six release tags (2026-12).
+type Result struct {
+	// JobName is the created (or already-running) Job's name; empty when no
+	// Job was involved.
+	JobName string
+	// Reason is the skip or defer reason, empty when a Job was created.
+	Reason Reason
+}
+
+// Handled reports whether the tag's build state is settled, so a caller may
+// record it as done and stop retrying.
+//
+// A fault reason is NOT handled: the tag should have built and did not, and the
+// next cycle must retry it. build_cap_reached is not handled either — it is a
+// queue, and the tag is still owed a build.
+func (r Result) Handled() bool {
+	if r.JobName != "" {
+		return true
+	}
+	switch r.Reason {
+	case ReasonNoAutoBuild, ReasonImageExists, ReasonJobExists:
+		return true
+	}
+	return false
+}
+
+// Reason is the outcome of a dispatch that created no Job. Every value is a
+// nil error; only Result.Handled separates "settled" from "still owed a build".
+type Reason string
+
+const (
+	// ReasonNoAutoBuild means the repo has not opted into automatic builds.
+	ReasonNoAutoBuild Reason = "no_auto_build"
+	// ReasonNoBuildConfig means the repo's dockerBuild block cannot produce a Job.
+	ReasonNoBuildConfig Reason = "no_build_config"
+	// ReasonUnknownDestination means the destination class is not resolvable.
+	ReasonUnknownDestination Reason = "unknown_destination"
+	// ReasonNoBuildManifest means the repo carries no hack/build-job.yaml.
+	ReasonNoBuildManifest Reason = "no_build_manifest"
+	// ReasonUnrenderedToken means the manifest asked for a value the renderer
+	// cannot supply — a template/renderer contract fault, not a finished build.
+	ReasonUnrenderedToken Reason = "unrendered_token"
+	// ReasonRegistryUnreachable means the pre-flight probe could not ask the
+	// registry. Fail closed: the image may or may not exist.
+	ReasonRegistryUnreachable Reason = "registry_unreachable"
+	// ReasonImageExists means the image is already published at this tag.
+	ReasonImageExists Reason = "image_exists"
+	// ReasonJobExists means a non-terminal Job for this tag is already running.
+	ReasonJobExists Reason = "job-exists"
+	// ReasonBuildCapReached means the cluster is at its concurrent-build cap;
+	// the next cycle retries.
+	ReasonBuildCapReached Reason = "build_cap_reached"
+)
+
+// AvailableReasons is the closed set of reasons a dispatch can report.
+var AvailableReasons = []Reason{
+	ReasonNoAutoBuild,
+	ReasonNoBuildConfig,
+	ReasonUnknownDestination,
+	ReasonNoBuildManifest,
+	ReasonUnrenderedToken,
+	ReasonRegistryUnreachable,
+	ReasonImageExists,
+	ReasonJobExists,
+	ReasonBuildCapReached,
+}
+
+// outcome is the internal step result, threaded from the gates to Dispatch so
+// the skip reason survives instead of being swallowed by a bool.
+type outcome struct {
+	job      batchv1.Job
+	imageRef string
+	reason   Reason
+	proceed  bool
+}
+
+func (o outcome) Result() Result {
+	return Result{JobName: o.job.Name, Reason: o.reason}
+}
+
 func (d *dispatcher) Dispatch(ctx context.Context, req Request, trigger Trigger) error {
+	_, err := d.DispatchAndReport(ctx, req, trigger)
+	return err
+}
+
+func (d *dispatcher) DispatchAndReport(
+	ctx context.Context,
+	req Request,
+	trigger Trigger,
+) (Result, error) {
 	if err := req.Validate(ctx); err != nil {
-		return err
+		return Result{}, err
 	}
-	job, imageRef, proceed, err := d.prepare(ctx, req, trigger)
-	if err != nil || !proceed {
-		return err
+	out, err := d.prepare(ctx, req, trigger)
+	if err != nil {
+		return Result{}, err
 	}
-	return d.create(ctx, req, job, imageRef, trigger)
+	if !out.proceed {
+		return out.Result(), nil
+	}
+	if err := d.create(ctx, req, out.job, out.imageRef, trigger); err != nil {
+		return Result{}, err
+	}
+	return Result{JobName: out.job.Name}, nil
 }
 
 // prepare runs the gates that decide whether a build should happen at all. It
@@ -216,17 +323,17 @@ func (d *dispatcher) prepare(
 	ctx context.Context,
 	req Request,
 	trigger Trigger,
-) (batchv1.Job, string, bool, error) {
+) (outcome, error) {
 	cfg, err := d.deps.Configs.Config(ctx, req.Repo)
 	if err != nil {
-		return batchv1.Job{}, "", false,
+		return outcome{},
 			errors.Wrapf(ctx, err, "resolve build config repo=%s", req.Repo)
 	}
 	if !cfg.AutoBuild {
-		return d.skip(req, trigger, "no_auto_build")
+		return d.skip(req, trigger, ReasonNoAutoBuild), nil
 	}
 	if err := cfg.Validate(ctx); err != nil {
-		return d.skip(req, trigger, "no_build_config")
+		return d.skip(req, trigger, ReasonNoBuildConfig), nil
 	}
 
 	// The destination is a named class, so it resolves to a registry host
@@ -236,30 +343,30 @@ func (d *dispatcher) prepare(
 	// never has it.
 	imageRepo, err := cfg.ImageRepositoryFor(ctx, req.Repo)
 	if err != nil {
-		return d.skip(req, trigger, "unknown_destination")
+		return d.skip(req, trigger, ReasonUnknownDestination), nil
 	}
 
 	raw, err := d.deps.Manifests.LoadBuildJobManifest(ctx, req.Repo, req.Tag)
 	if err != nil {
-		return batchv1.Job{}, "", false,
+		return outcome{},
 			errors.Wrapf(ctx, err, "load build job manifest repo=%s tag=%s", req.Repo, req.Tag)
 	}
 	if len(raw) == 0 {
-		return d.skip(req, trigger, "no_build_manifest")
+		return d.skip(req, trigger, ReasonNoBuildManifest), nil
 	}
 
 	job, err := d.render(ctx, raw, req, cfg, imageRepo)
 	if err != nil {
 		if stderrors.Is(err, ErrUnrenderedToken) {
-			return d.skip(req, trigger, "unrendered_token")
+			return d.skip(req, trigger, ReasonUnrenderedToken), nil
 		}
-		return batchv1.Job{}, "", false, err
+		return outcome{}, err
 	}
 
 	imageRef := ImageReference(imageRepo, req.Tag)
 	creds, err := d.credentials(ctx, cfg.PushSecret, imageRef)
 	if err != nil {
-		return batchv1.Job{}, "", false, err
+		return outcome{}, err
 	}
 	exists, err := d.deps.Images.Exists(ctx, imageRef, creds)
 	if err != nil {
@@ -267,7 +374,7 @@ func (d *dispatcher) prepare(
 		// image is absent, build it". Re-pushing an existing tag produces a
 		// mutable tag pointing at different content — the exact failure this
 		// guard exists to prevent.
-		d.deps.Metrics.IncFilterSkipped("registry_unreachable")
+		d.deps.Metrics.IncFilterSkipped(string(ReasonRegistryUnreachable))
 		glog.Warningf(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=registry_unreachable image=%s err=%v",
 			req.Repo,
@@ -276,15 +383,15 @@ func (d *dispatcher) prepare(
 			imageRef,
 			err,
 		)
-		return batchv1.Job{}, "", false, nil
+		return outcome{reason: ReasonRegistryUnreachable}, nil
 	}
 	if exists {
-		d.deps.Metrics.IncFilterSkipped("image_exists")
+		d.deps.Metrics.IncFilterSkipped(string(ReasonImageExists))
 		glog.V(2).Infof(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=image_exists image=%s",
 			req.Repo, req.Ref(), trigger, imageRef,
 		)
-		return batchv1.Job{}, "", false, nil
+		return outcome{reason: ReasonImageExists}, nil
 	}
 
 	return d.admit(ctx, req, trigger, job, imageRef)
@@ -353,10 +460,10 @@ func (d *dispatcher) admit(
 	trigger Trigger,
 	job batchv1.Job,
 	imageRef string,
-) (batchv1.Job, string, bool, error) {
+) (outcome, error) {
 	active, err := d.deps.ActiveJobs.ActiveByTag(ctx, req.Tag)
 	if err != nil {
-		return batchv1.Job{}, "", false,
+		return outcome{},
 			errors.Wrapf(ctx, err, "list active build jobs tag=%s", req.Tag)
 	}
 	for _, a := range active {
@@ -368,7 +475,7 @@ func (d *dispatcher) admit(
 			"github-release-watcher build dispatched repo=%s ref=%s trigger=%s image=%s job=%s namespace=%s result=job-exists",
 			req.Repo, req.Ref(), trigger, imageRef, a.Name, job.Namespace,
 		)
-		return batchv1.Job{}, "", false, nil
+		return outcome{reason: ReasonJobExists}, nil
 	}
 	if len(active) >= d.deps.MaxConcurrent {
 		// A queue, not a failure: the tag is not going away, so the next poll
@@ -379,23 +486,24 @@ func (d *dispatcher) admit(
 			"github-release-watcher build deferred repo=%s ref=%s trigger=%s reason=build_cap_reached active=%d cap=%d",
 			req.Repo, req.Ref(), trigger, len(active), d.deps.MaxConcurrent,
 		)
-		return batchv1.Job{}, "", false, nil
+		return outcome{reason: ReasonBuildCapReached}, nil
 	}
-	return job, imageRef, true, nil
+	return outcome{job: job, imageRef: imageRef, proceed: true}, nil
 }
 
-// skip records a legitimate "build nothing" outcome.
+// skip records a legitimate "build nothing" outcome. It is NOT "handled" — the
+// caller decides that from the reason (see Result.Handled).
 func (d *dispatcher) skip(
 	req Request,
 	trigger Trigger,
-	reason string,
-) (batchv1.Job, string, bool, error) {
+	reason Reason,
+) outcome {
 	d.deps.Metrics.IncBuildDispatched("skipped")
 	glog.V(2).Infof(
 		"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=%s",
 		req.Repo, req.Ref(), trigger, reason,
 	)
-	return batchv1.Job{}, "", false, nil
+	return outcome{reason: reason}
 }
 
 // create applies the rendered Job.

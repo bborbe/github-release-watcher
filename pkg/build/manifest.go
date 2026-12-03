@@ -29,10 +29,30 @@ const DefaultBuildNamespace = "build"
 // The canonical template dialect.
 //
 // These are the tokens `hack/build-job.yaml` carries and `hack/build-cluster.sh`
-// renders for the manual path. The watcher renders the same file the same way:
-// one template, one dialect, two entry points. The names are deliberately the
-// reference renderer's, not this package's — a second spelling would mean the
-// repo's template could only ever serve one of the two callers.
+// renders for the manual path. The watcher renders the same file for the
+// automatic path. The names are deliberately the reference renderer's, not
+// this package's — a second spelling would mean the repo's template could only
+// ever serve one of the two callers.
+//
+// ⚠️ The two substitution sets are NOT identical, and until 2026-12 they were
+// not even a superset relation:
+//
+//   - reference-only: __DOCKER_REGISTRY__, __NAMESPACE__
+//   - watcher-only:   __SERVICE_PATH__, __CONTEXT_PATH__,
+//     __DOCKERFILE_PATH__, __NODE_SELECTOR__
+//
+// The divergence is the defect this file's TokenDockerRegistry and
+// TokenNamespace exist to close: a repo whose manifest carried either
+// reference-only token skipped with reason=unrendered_token and never built.
+// The watcher-only tokens are additions, which is why the reference renderer
+// can still render a manifest that names them — it substitutes what it knows
+// and leaves the rest, and its callers' templates do not use them.
+//
+// Nothing at build time can read `hack/build-cluster.sh` (it lives in the
+// *target* repo, not this one), so parity cannot be asserted mechanically
+// here. It is a review obligation: a token added to the reference renderer is
+// added here in the same change, and the "declares every token exactly once"
+// spec pins the set this package claims.
 // "__PUSH_SECRET__", never a credential. The rule matches on the identifier
 // ("Token", "Secret") and cannot tell a placeholder from a secret.
 //
@@ -73,6 +93,22 @@ const (
 	TokenContextPath = "__CONTEXT_PATH__"
 	// TokenDockerfilePath is the BuildKit `--local dockerfile=`.
 	TokenDockerfilePath = "__DOCKERFILE_PATH__"
+	// TokenDockerRegistry is the base-image registry the Dockerfile's FROM
+	// lines resolve against, passed as the DOCKER_REGISTRY build-arg.
+	//
+	// It is NOT the push target. The repo's Makefile.docker says so in as many
+	// words: "DOCKER_REGISTRY is the BASE-IMAGE source and PUSH_REGISTRY the
+	// push target". The push target is RenderParams.Image, resolved from the
+	// destination class; rendering this from the destination would be right
+	// only for repos that pull base images from the same host they push to.
+	TokenDockerRegistry = "__DOCKER_REGISTRY__"
+	// TokenNamespace is the namespace the Job runs in.
+	//
+	// The dispatcher already defaults an absent namespace to
+	// DefaultBuildNamespace after decoding, so rendering the default here and
+	// letting the post-decode default apply are the same outcome — but a
+	// manifest that carries the token must not skip for want of it.
+	TokenNamespace = "__NAMESPACE__"
 	// TokenNodeSelector carries ONLY a hostname, never a whole mapping: the
 	// template line is flow-style `nodeSelector: {kubernetes.io/hostname:
 	// __NODE_SELECTOR__}`, and the block style is invalid YAML.
@@ -91,6 +127,15 @@ var nodeSelectorLinePattern = regexp.MustCompile(`(?m)^.*__NODE_SELECTOR__.*\n?`
 // config does not name one.
 const DefaultDockerfile = "Dockerfile"
 
+// DefaultDockerRegistry mirrors the reference renderer's DOCKER_REGISTRY
+// default (`hack/build-cluster.sh`: `DOCKER_REGISTRY="${DOCKER_REGISTRY:-docker.io}"`).
+//
+// A constant rather than a per-repo config field: `dockerBuild` has no such
+// field and the shared maintainerconfig schema does not model one. 26 checkouts
+// in the fleet override it to the nuke mirror; a repo that needs that gets a
+// follow-up rather than a silent default.
+const DefaultDockerRegistry = "docker.io"
+
 // ErrUnrenderedToken reports that a token survived substitution.
 //
 // Creating a Job in this state is worse than not creating one: the pod would
@@ -104,9 +149,10 @@ var unrenderedTokenPattern = regexp.MustCompile(`__[A-Z0-9_]+__`)
 
 // RenderParams carries every value the canonical template needs.
 //
-// All thirteen tokens are supplied here rather than read out of the manifest, so
-// a missing value is a compile-time-shaped omission in the caller instead of a
-// literal token in a Job spec.
+// Every token is supplied here rather than read out of the manifest, so a
+// missing value is a compile-time-shaped omission in the caller instead of a
+// literal token in a Job spec. (The count is deliberately not stated: a
+// hardcoded number is what let the set drift from the reference renderer's.)
 type RenderParams struct {
 	// JobName is the unique, DNS-safe Job name for this dispatch.
 	JobName string
@@ -139,6 +185,13 @@ type RenderParams struct {
 	// DockerfilePath is the BuildKit dockerfile local. Empty mirrors ContextPath
 	// so the plain "Dockerfile" name stays valid.
 	DockerfilePath string
+	// DockerRegistry is the base-image registry prefix. Empty means
+	// DefaultDockerRegistry. See TokenDockerRegistry for why this is not the
+	// push target.
+	DockerRegistry string
+	// Namespace is the namespace the Job runs in. Empty means
+	// DefaultBuildNamespace, which is also what the post-decode default applies.
+	Namespace string
 	// NodeSelector is a hostname to pin the build to. Empty removes the
 	// nodeSelector line entirely — see TokenNodeSelector.
 	NodeSelector string
@@ -231,6 +284,14 @@ func (p RenderParams) replacements() []string {
 	if dockerfilePath == "" {
 		dockerfilePath = contextPath
 	}
+	dockerRegistry := p.DockerRegistry
+	if dockerRegistry == "" {
+		dockerRegistry = DefaultDockerRegistry
+	}
+	namespace := p.Namespace
+	if namespace == "" {
+		namespace = DefaultBuildNamespace
+	}
 
 	return []string{
 		TokenJobName, p.JobName,
@@ -246,6 +307,8 @@ func (p RenderParams) replacements() []string {
 		TokenServicePath, p.ServicePath,
 		TokenContextPath, contextPath,
 		TokenDockerfilePath, dockerfilePath,
+		TokenDockerRegistry, dockerRegistry,
+		TokenNamespace, namespace,
 		TokenNodeSelector, p.NodeSelector,
 	}
 }
