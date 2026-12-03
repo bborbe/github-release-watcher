@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.15.3
 
 - fix: render `__DOCKER_REGISTRY__` and `__NAMESPACE__` — the two tokens the reference renderer (`hack/build-cluster.sh`) substitutes and this one did not. A repo whose `hack/build-job.yaml` carried either token skipped with `reason=unrendered_token` and never published an image; `bborbe/agent-sentry-issue-analyzer` and `bborbe/agent-pi` were both unbuildable this way. `DOCKER_REGISTRY` defaults to `docker.io` (the reference renderer's default) and is the base-image source, not the push target; `__NAMESPACE__` defaults to the build namespace
 - fix: a skipped dispatch is no longer reported as handled by the tag backstop. `Dispatcher.DispatchAndReport` reports the outcome, so `TagBackstop.Poll` logs `backstop skipped … reason=<reason>` and returns "" for a fault skip (`unrendered_token`, `no_build_manifest`, `no_build_config`, `unknown_destination`, `registry_unreachable`) or a `build_cap_reached` deferral, leaving the cursor alone so the next cycle retries. Previously every skip was a nil error, so the backstop logged `backstop handled` and advanced `LastBuiltTag`, and the tag was never retried — six release tags on `bborbe/agent-sentry-issue-analyzer` were lost this way
