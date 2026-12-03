@@ -138,6 +138,22 @@ type GitHubClient struct {
 	rateLimitRemainingReturnsOnCall map[int]struct {
 		result1 int
 	}
+	SaveCacheStub        func(context.Context) error
+	saveCacheMutex       sync.RWMutex
+	saveCacheArgsForCall []struct {
+		arg1 context.Context
+	}
+	saveCacheReturns struct {
+		result1 error
+	}
+	saveCacheReturnsOnCall map[int]struct {
+		result1 error
+	}
+	SetCachePathStub        func(string)
+	setCachePathMutex       sync.RWMutex
+	setCachePathArgsForCall []struct {
+		arg1 string
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
@@ -716,6 +732,99 @@ func (fake *GitHubClient) RateLimitRemainingReturnsOnCall(i int, result1 int) {
 	fake.rateLimitRemainingReturnsOnCall[i] = struct {
 		result1 int
 	}{result1}
+}
+
+func (fake *GitHubClient) SaveCache(arg1 context.Context) error {
+	fake.saveCacheMutex.Lock()
+	ret, specificReturn := fake.saveCacheReturnsOnCall[len(fake.saveCacheArgsForCall)]
+	fake.saveCacheArgsForCall = append(fake.saveCacheArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.SaveCacheStub
+	fakeReturns := fake.saveCacheReturns
+	fake.recordInvocation("SaveCache", []interface{}{arg1})
+	fake.saveCacheMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *GitHubClient) SaveCacheCallCount() int {
+	fake.saveCacheMutex.RLock()
+	defer fake.saveCacheMutex.RUnlock()
+	return len(fake.saveCacheArgsForCall)
+}
+
+func (fake *GitHubClient) SaveCacheCalls(stub func(context.Context) error) {
+	fake.saveCacheMutex.Lock()
+	defer fake.saveCacheMutex.Unlock()
+	fake.SaveCacheStub = stub
+}
+
+func (fake *GitHubClient) SaveCacheArgsForCall(i int) context.Context {
+	fake.saveCacheMutex.RLock()
+	defer fake.saveCacheMutex.RUnlock()
+	argsForCall := fake.saveCacheArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *GitHubClient) SaveCacheReturns(result1 error) {
+	fake.saveCacheMutex.Lock()
+	defer fake.saveCacheMutex.Unlock()
+	fake.SaveCacheStub = nil
+	fake.saveCacheReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *GitHubClient) SaveCacheReturnsOnCall(i int, result1 error) {
+	fake.saveCacheMutex.Lock()
+	defer fake.saveCacheMutex.Unlock()
+	fake.SaveCacheStub = nil
+	if fake.saveCacheReturnsOnCall == nil {
+		fake.saveCacheReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.saveCacheReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *GitHubClient) SetCachePath(arg1 string) {
+	fake.setCachePathMutex.Lock()
+	fake.setCachePathArgsForCall = append(fake.setCachePathArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	stub := fake.SetCachePathStub
+	fake.recordInvocation("SetCachePath", []interface{}{arg1})
+	fake.setCachePathMutex.Unlock()
+	if stub != nil {
+		fake.SetCachePathStub(arg1)
+	}
+}
+
+func (fake *GitHubClient) SetCachePathCallCount() int {
+	fake.setCachePathMutex.RLock()
+	defer fake.setCachePathMutex.RUnlock()
+	return len(fake.setCachePathArgsForCall)
+}
+
+func (fake *GitHubClient) SetCachePathCalls(stub func(string)) {
+	fake.setCachePathMutex.Lock()
+	defer fake.setCachePathMutex.Unlock()
+	fake.SetCachePathStub = stub
+}
+
+func (fake *GitHubClient) SetCachePathArgsForCall(i int) string {
+	fake.setCachePathMutex.RLock()
+	defer fake.setCachePathMutex.RUnlock()
+	argsForCall := fake.setCachePathArgsForCall[i]
+	return argsForCall.arg1
 }
 
 func (fake *GitHubClient) Invocations() map[string][][]interface{} {

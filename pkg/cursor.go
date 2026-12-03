@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
@@ -16,6 +17,14 @@ import (
 // DefaultCursorPath is the default cursor persistence location.
 // k8s mounts /data as a PVC; main.go binds CURSOR_PATH=DefaultCursorPath.
 const DefaultCursorPath = "/data/cursor.json"
+
+// CachePathFor returns the GitHub content/ETag cache path next to a cursor path
+// — same directory, cache.json — so both persistence files live on the same PVC.
+// RUN_ONCE restarts the process every cycle, so the caches must be persisted to
+// survive it, exactly as the cursor is.
+func CachePathFor(cursorPath string) string {
+	return filepath.Join(filepath.Dir(cursorPath), "cache.json")
+}
 
 // Cursor is the per-repo head-SHA dedup state.
 //

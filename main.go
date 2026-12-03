@@ -121,6 +121,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	staticFilters := factory.CreateStaticFilters(allowlist)
 
 	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL)
+	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 
 	// Build dispatch: a release-tag push creates a build Job in-cluster. The
 	// clientset is resolved from the pod's service account — a failure here is
