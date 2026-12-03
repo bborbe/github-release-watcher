@@ -158,6 +158,12 @@ func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string)
 		// Tasks were already published; controller dedup absorbs re-emit next cycle.
 		glog.Warningf("save cursor failed path=%s err=%v", w.cursorPath, err)
 	}
+	// Persist the content/ETag caches so the next RUN_ONCE job reuses them
+	// instead of starting cold and re-fetching every repo. Best-effort: the
+	// cycle already ran, so a write error is logged, not fatal.
+	if err := w.ghClient.SaveCache(ctx); err != nil {
+		glog.Warningf("save cache failed err=%v", err)
+	}
 	w.metrics.IncPollCycle("success")
 	return nil
 }

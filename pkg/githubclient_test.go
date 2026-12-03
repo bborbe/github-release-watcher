@@ -865,4 +865,56 @@ var _ = Describe("pkg.GitHubClient", func() {
 				"one unconditional + one conditional request; no fallback")
 		})
 	})
+
+	Describe("cache persistence across processes (RUN_ONCE)", func() {
+		It("reloads the ETag cache so a fresh client sends If-None-Match", func() {
+			// RUN_ONCE runs the watcher as a CronJob — a fresh process each
+			// cycle. Without persistence the ETag cache starts empty every job
+			// and the 304 saving never fires. This drives two clients through the
+			// same cache file and asserts the second reuses the first's ETag.
+			cachePath := GinkgoT().TempDir() + "/cache.json"
+			var branchCalls int
+			var conditionalHits int
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/repos/bborbe/example/branches/master" {
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprintf(w, `{"message":"Not Found"}`)
+						return
+					}
+					branchCalls++
+					if r.Header.Get("If-None-Match") == `"etag-1"` {
+						conditionalHits++
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", `"etag-1"`)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"name":"master","commit":{"sha":"abc123"}}`)
+				}),
+			)
+			defer server.Close()
+			repo := pkg.Repo{Owner: "bborbe", Name: "example", DefaultBranch: "master"}
+
+			// First process: unconditional fetch, then persist the cache.
+			c1 := pkg.NewGitHubClient(server.Client(), "")
+			Expect(pkg.SetBaseURL(c1, server.URL+"/")).NotTo(HaveOccurred())
+			c1.SetCachePath(cachePath)
+			sha1, err := c1.GetMasterSHA(ctx, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sha1).To(Equal("abc123"))
+			Expect(conditionalHits).To(Equal(0))
+			Expect(c1.SaveCache(ctx)).To(Succeed())
+
+			// Second process: reloads the cache and sends If-None-Match.
+			c2 := pkg.NewGitHubClient(server.Client(), "")
+			Expect(pkg.SetBaseURL(c2, server.URL+"/")).NotTo(HaveOccurred())
+			c2.SetCachePath(cachePath)
+			sha2, err := c2.GetMasterSHA(ctx, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sha2).To(Equal("abc123"))
+			Expect(conditionalHits).To(Equal(1),
+				"the reloaded client must reuse the persisted ETag")
+		})
+	})
 })

@@ -6,9 +6,11 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -140,6 +142,17 @@ type GitHubClient interface {
 	// this is the alert surface that catches quota exhaustion BEFORE the
 	// fleet-wide 403 stall (2026-08-23 incident).
 	RateLimitRemaining() int
+
+	// SetCachePath points the client at a persistent cache file and loads any
+	// cache a previous process left there, so a fresh process (a RUN_ONCE
+	// CronJob) reuses the content and ETag caches across cycles instead of
+	// starting cold and re-fetching every repo.
+	SetCachePath(path string)
+
+	// SaveCache persists the content, head and ETag caches so the next process
+	// reuses them. Best-effort; the caller logs a write error but does not fail
+	// the cycle.
+	SaveCache(ctx context.Context) error
 }
 
 // NewGitHubClient returns the production GitHubClient backed by the given HTTP client
@@ -210,6 +223,125 @@ type githubClient struct {
 	content   map[contentKey]contentEntry
 	heads     map[string]string // owner/name -> head SHA of the default branch
 	etags     map[string]string // owner/name -> ETag of the default branch's GetBranch response
+	// cachePath, when set, is where the content/head/ETag caches are persisted
+	// and reloaded. RUN_ONCE runs the watcher as a CronJob — a fresh process
+	// every cycle — so without persistence the caches start empty each job and
+	// every repo is re-fetched, re-inflating the burn the caches exist to cut.
+	cachePath string
+}
+
+// persistedCache is the on-disk form of the in-memory caches. The content map is
+// flattened to a string key ("owner\x00name\x00path") because a struct cannot be
+// a JSON object key, and entries use an exported mirror because encoding/json
+// cannot marshal contentEntry's unexported fields.
+type persistedCache struct {
+	Content map[string]persistedContentEntry `json:"content"`
+	Heads   map[string]string                `json:"heads"`
+	Etags   map[string]string                `json:"etags"`
+}
+
+// persistedContentEntry is the exported, JSON-serialisable mirror of contentEntry.
+type persistedContentEntry struct {
+	SHA     string `json:"sha"`
+	Present bool   `json:"present"`
+	Decoded []byte `json:"decoded"`
+}
+
+func (k contentKey) persistKey() string { return k.owner + "\x00" + k.name + "\x00" + k.path }
+
+func parseContentKey(s string) (contentKey, bool) {
+	parts := strings.SplitN(s, "\x00", 3)
+	if len(parts) != 3 {
+		return contentKey{}, false
+	}
+	return contentKey{owner: parts[0], name: parts[1], path: parts[2]}, true
+}
+
+// SetCachePath points the client at a persistent cache file and loads whatever a
+// previous process left there. A missing or unreadable file is a cold start, not
+// an error — the first RUN_ONCE job after a deploy simply pays full price once.
+func (c *githubClient) SetCachePath(path string) {
+	c.contentMu.Lock()
+	c.cachePath = path
+	c.contentMu.Unlock()
+	c.loadCache()
+}
+
+func (c *githubClient) loadCache() {
+	c.contentMu.Lock()
+	path := c.cachePath
+	c.contentMu.Unlock()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-controlled cache path
+	if err != nil {
+		if !os.IsNotExist(err) {
+			glog.Warningf("load cache failed path=%s err=%v", path, err)
+		}
+		return
+	}
+	var pc persistedCache
+	if err := json.Unmarshal(data, &pc); err != nil {
+		glog.Warningf("parse cache failed path=%s err=%v", path, err)
+		return
+	}
+	c.contentMu.Lock()
+	for k, v := range pc.Content {
+		if key, ok := parseContentKey(k); ok {
+			c.content[key] = contentEntry{sha: v.SHA, present: v.Present, decoded: v.Decoded}
+		}
+	}
+	for k, v := range pc.Heads {
+		c.heads[k] = v
+	}
+	for k, v := range pc.Etags {
+		c.etags[k] = v
+	}
+	c.contentMu.Unlock()
+	glog.V(2).Infof(
+		"loaded cache path=%s content=%d heads=%d etags=%d",
+		path, len(pc.Content), len(pc.Heads), len(pc.Etags),
+	)
+}
+
+// SaveCache persists the content, head and ETag caches so the next RUN_ONCE job
+// reuses them. Best-effort: a write error is returned for the caller to log,
+// never fatal — the cycle already ran; the next cycle just pays full price.
+func (c *githubClient) SaveCache(ctx context.Context) error {
+	c.contentMu.Lock()
+	path := c.cachePath
+	pc := persistedCache{
+		Content: make(map[string]persistedContentEntry, len(c.content)),
+		Heads:   make(map[string]string, len(c.heads)),
+		Etags:   make(map[string]string, len(c.etags)),
+	}
+	for k, v := range c.content {
+		pc.Content[k.persistKey()] = persistedContentEntry{
+			SHA: v.sha, Present: v.present, Decoded: v.decoded,
+		}
+	}
+	for k, v := range c.heads {
+		pc.Heads[k] = v
+	}
+	for k, v := range c.etags {
+		pc.Etags[k] = v
+	}
+	c.contentMu.Unlock()
+	if path == "" {
+		return nil
+	}
+	data, err := json.Marshal(pc)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "marshal cache path=%s", path)
+	}
+	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
+		return errors.Wrapf(ctx, err, "write cache tmp path=%s", path)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return errors.Wrapf(ctx, err, "rename cache path=%s", path)
+	}
+	return nil
 }
 
 type contentKey struct {

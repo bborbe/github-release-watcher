@@ -124,8 +124,10 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 	sender := factory.CreateKafkaSender(syncProducer, a.TopicPrefix)
 	staticFilters := factory.CreateStaticFilters(allowlist)
 
+	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL)
+	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 	w := a.CreateWatcher(
-		pkg.NewGitHubClient(httpClient, a.APIBaseURL),
+		ghClient,
 		sender,
 		a.CursorPath,
 		a.Owner,
