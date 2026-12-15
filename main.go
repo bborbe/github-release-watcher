@@ -16,6 +16,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/bborbe/cqrs/base"
@@ -61,6 +62,7 @@ type application struct {
 	InstallationID int64            `required:"false" arg:"installation-id" env:"INSTALLATION_ID"     usage:"GitHub App Installation ID"`
 	PEMKey         string           `required:"false" arg:"pem-key"         env:"PEM_KEY"             usage:"GitHub App PEM key (populated from k8s Secret)"                                                                                                                                                                                                                                                            display:"length"`
 	APIBaseURL     string           `required:"false" arg:"api-base-url"    env:"GITHUB_API_BASE_URL" usage:"GitHub API base URL override (empty = https://api.github.com); used to point the watcher at a stub"`
+	Cluster        string           `required:"false" arg:"cluster"         env:"CLUSTER"             usage:"Cluster name stamped as the cluster label on github_api_* counters"                                                                                                                                                                                                            default:"nuke"`
 
 	// TopicPrefix selects the Kafka topic prefix used for CQRS topic construction
 	// (e.g. "develop" / "master"); independent of Stage, which remains the
@@ -120,7 +122,15 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	sender := factory.CreateKafkaSender(syncProducer, a.TopicPrefix)
 	staticFilters := factory.CreateStaticFilters(allowlist)
 
-	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL)
+	ghClient := pkg.NewGitHubClient(
+		httpClient,
+		a.APIBaseURL,
+		pkg.NewGitHubAPIRecorder(nil, pkg.GitHubAPILabels{
+			Service:    pkg.GitHubAPIServiceName,
+			Credential: strconv.FormatInt(a.AppID, 10),
+			Cluster:    a.Cluster,
+		}),
+	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 
 	// Build dispatch: a release-tag push creates a build Job in-cluster. The

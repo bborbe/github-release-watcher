@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"os"
+	"strconv"
 
 	task "github.com/bborbe/agent/command/task"
 	"github.com/bborbe/cqrs/base"
@@ -55,6 +56,7 @@ type Application struct {
 	InstallationID int64            `required:"false" arg:"installation-id"     env:"INSTALLATION_ID"     usage:"GitHub App Installation ID"`
 	PEMKey         string           `required:"false" arg:"pem-key"             env:"PEM_KEY"             usage:"GitHub App PEM key (populated from k8s Secret)"                                                                                                                                                                     display:"length"`
 	APIBaseURL     string           `required:"false" arg:"api-base-url"        env:"GITHUB_API_BASE_URL" usage:"GitHub API base URL override (empty = https://api.github.com); used to point the watcher at a stub"`
+	Cluster        string           `required:"false" arg:"cluster"             env:"CLUSTER"             usage:"Cluster name stamped as the cluster label on github_api_* counters"                                                                                                                     default:"local"`
 	// TopicPrefix selects the Kafka topic prefix used for CQRS topic construction
 	// (e.g. "develop" / "master"); independent of Stage. Empty means unprefixed topics.
 	TopicPrefix       base.TopicPrefix `required:"false" arg:"topic-prefix"        env:"TOPIC_PREFIX"        usage:"Kafka topic prefix for CQRS topic construction"`
@@ -124,7 +126,15 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 	sender := factory.CreateKafkaSender(syncProducer, a.TopicPrefix)
 	staticFilters := factory.CreateStaticFilters(allowlist)
 
-	ghClient := pkg.NewGitHubClient(httpClient, a.APIBaseURL)
+	ghClient := pkg.NewGitHubClient(
+		httpClient,
+		a.APIBaseURL,
+		pkg.NewGitHubAPIRecorder(prometheus.NewRegistry(), pkg.GitHubAPILabels{
+			Service:    pkg.GitHubAPIServiceName,
+			Credential: strconv.FormatInt(a.AppID, 10),
+			Cluster:    a.Cluster,
+		}),
+	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 	w := a.CreateWatcher(
 		ghClient,
