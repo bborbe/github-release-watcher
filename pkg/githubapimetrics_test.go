@@ -13,10 +13,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func apiResponse(status int, resource string) *http.Response {
+func apiResponse(status int, resource GitHubAPIBucketName) *http.Response {
 	h := http.Header{}
 	if resource != "" {
-		h.Set("X-RateLimit-Resource", resource)
+		h.Set("X-RateLimit-Resource", string(resource))
 	}
 	return &http.Response{StatusCode: status, Header: h, Body: http.NoBody}
 }
@@ -68,22 +68,31 @@ func metricValue(reg *prometheus.Registry, name string, want map[string]string) 
 	return 0
 }
 
-func callsValue(reg *prometheus.Registry, labels GitHubAPILabels, bucket, outcome string) float64 {
+func callsValue(
+	reg *prometheus.Registry,
+	labels GitHubAPILabels,
+	bucket GitHubAPIBucketName,
+	outcome GitHubAPIOutcome,
+) float64 {
 	return metricValue(reg, "github_api_calls_total", map[string]string{
 		"service":    labels.Service,
 		"credential": labels.Credential,
-		"bucket":     bucket,
-		"outcome":    outcome,
+		"bucket":     string(bucket),
+		"outcome":    string(outcome),
 		"cluster":    labels.Cluster,
 	})
 }
 
-func rateLimitedValue(reg *prometheus.Registry, labels GitHubAPILabels, bucket string) float64 {
+func rateLimitedValue(
+	reg *prometheus.Registry,
+	labels GitHubAPILabels,
+	bucket GitHubAPIBucketName,
+) float64 {
 	return metricValue(reg, "github_api_rate_limited_total", map[string]string{
 		"service":    labels.Service,
 		"credential": labels.Credential,
-		"bucket":     bucket,
-		"class":      GitHubAPIClassUnclassified,
+		"bucket":     string(bucket),
+		"class":      string(GitHubAPIClassUnclassified),
 		"cluster":    labels.Cluster,
 	})
 }
@@ -91,7 +100,7 @@ func rateLimitedValue(reg *prometheus.Registry, labels GitHubAPILabels, bucket s
 var _ = Describe("GitHubAPIBucket", func() {
 	DescribeTable(
 		"derives the bucket from the request path",
-		func(url, expected string) {
+		func(url string, expected GitHubAPIBucketName) {
 			req, err := http.NewRequest(http.MethodGet, url, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(GitHubAPIBucket(req)).To(Equal(expected))

@@ -17,34 +17,66 @@ import (
 // across every spender.
 const GitHubAPIServiceName = "github-release-watcher"
 
-// GitHub rate-limit buckets. Each is an independent quota: core is the
-// installation token's hourly budget, search is 30/min, graphql is metered in
-// points.
+// GitHubAPIBucketName is the closed set of GitHub rate-limit buckets. Each is
+// an independent quota: core is the installation token's hourly budget, search
+// is 30/min, graphql is metered in points.
+type GitHubAPIBucketName string
+
+// Recognised GitHubAPIBucketName values. AvailableGitHubAPIBuckets mirrors
+// this set — keep both in sync.
 const (
-	GitHubAPIBucketCore    = "core"
-	GitHubAPIBucketSearch  = "search"
-	GitHubAPIBucketGraphQL = "graphql"
+	GitHubAPIBucketCore    GitHubAPIBucketName = "core"
+	GitHubAPIBucketSearch  GitHubAPIBucketName = "search"
+	GitHubAPIBucketGraphQL GitHubAPIBucketName = "graphql"
 )
+
+// GitHubAPIBuckets is a collection of GitHubAPIBucketName values.
+type GitHubAPIBuckets []GitHubAPIBucketName
+
+// AvailableGitHubAPIBuckets lists every GitHubAPIBucketName value the system
+// accepts. Pre-initialisation and tests iterate it.
+var AvailableGitHubAPIBuckets = GitHubAPIBuckets{
+	GitHubAPIBucketCore,
+	GitHubAPIBucketSearch,
+	GitHubAPIBucketGraphQL,
+}
+
+// GitHubAPIClass is the closed set of rate-limit classes reported on
+// github_api_rate_limited_total.
+type GitHubAPIClass string
 
 // GitHubAPIClassUnclassified is the only rate-limit class emitted until a
 // classification rule separating primary exhaustion from secondary rate
 // limiting exists. The label is always present; no other value is guessed.
-const GitHubAPIClassUnclassified = "unclassified"
+const GitHubAPIClassUnclassified GitHubAPIClass = "unclassified"
 
+// GitHubAPIClasses is a collection of GitHubAPIClass values.
+type GitHubAPIClasses []GitHubAPIClass
+
+// AvailableGitHubAPIClasses lists every GitHubAPIClass value the system
+// accepts.
+var AvailableGitHubAPIClasses = GitHubAPIClasses{GitHubAPIClassUnclassified}
+
+// GitHubAPIOutcome is the closed set of outcomes reported on
+// github_api_calls_total.
+type GitHubAPIOutcome string
+
+// Recognised GitHubAPIOutcome values. AvailableGitHubAPIOutcomes mirrors this
+// set — keep both in sync.
 const (
-	githubAPIOutcomeSuccess = "success"
-	githubAPIOutcomeError   = "error"
+	GitHubAPIOutcomeSuccess GitHubAPIOutcome = "success"
+	GitHubAPIOutcomeError   GitHubAPIOutcome = "error"
 )
 
-var (
-	githubAPIBuckets = []string{
-		GitHubAPIBucketCore,
-		GitHubAPIBucketSearch,
-		GitHubAPIBucketGraphQL,
-	}
-	githubAPIOutcomes = []string{githubAPIOutcomeSuccess, githubAPIOutcomeError}
-	githubAPIClasses  = []string{GitHubAPIClassUnclassified}
-)
+// GitHubAPIOutcomes is a collection of GitHubAPIOutcome values.
+type GitHubAPIOutcomes []GitHubAPIOutcome
+
+// AvailableGitHubAPIOutcomes lists every GitHubAPIOutcome value the system
+// accepts.
+var AvailableGitHubAPIOutcomes = GitHubAPIOutcomes{
+	GitHubAPIOutcomeSuccess,
+	GitHubAPIOutcomeError,
+}
 
 // GitHubAPILabels are the per-process label values stamped on every GitHub
 // API counter. Credential carries the App id, never a token.
@@ -86,22 +118,22 @@ func NewGitHubAPIRecorder(
 		Help: "Total GitHub API responses rejected by rate limiting, by service, credential, request-path bucket, class and cluster. Counted when the status is 429, or 403 with X-RateLimit-Remaining: 0 or a Retry-After header; class is always unclassified until a classification rule exists.",
 	}, []string{"service", "credential", "bucket", "class", "cluster"})
 	registerer.MustRegister(callsTotal, rateLimitedTotal)
-	for _, bucket := range githubAPIBuckets {
-		for _, outcome := range githubAPIOutcomes {
+	for _, bucket := range AvailableGitHubAPIBuckets {
+		for _, outcome := range AvailableGitHubAPIOutcomes {
 			callsTotal.WithLabelValues(
 				labels.Service,
 				labels.Credential,
-				bucket,
-				outcome,
+				string(bucket),
+				string(outcome),
 				labels.Cluster,
 			).Add(0)
 		}
-		for _, class := range githubAPIClasses {
+		for _, class := range AvailableGitHubAPIClasses {
 			rateLimitedTotal.WithLabelValues(
 				labels.Service,
 				labels.Credential,
-				bucket,
-				class,
+				string(bucket),
+				string(class),
 				labels.Cluster,
 			).Add(0)
 		}
@@ -124,23 +156,23 @@ func (r *githubAPIRecorder) Record(req *http.Request, resp *http.Response, err e
 		return
 	}
 	bucket := GitHubAPIBucket(req)
-	outcome := githubAPIOutcomeSuccess
+	outcome := GitHubAPIOutcomeSuccess
 	if err != nil || resp == nil || resp.StatusCode >= http.StatusBadRequest {
-		outcome = githubAPIOutcomeError
+		outcome = GitHubAPIOutcomeError
 	}
 	r.callsTotal.WithLabelValues(
 		r.labels.Service,
 		r.labels.Credential,
-		bucket,
-		outcome,
+		string(bucket),
+		string(outcome),
 		r.labels.Cluster,
 	).Inc()
 	if err == nil && IsGitHubRateLimited(resp) {
 		r.rateLimitedTotal.WithLabelValues(
 			r.labels.Service,
 			r.labels.Credential,
-			bucket,
-			GitHubAPIClassUnclassified,
+			string(bucket),
+			string(GitHubAPIClassUnclassified),
 			r.labels.Cluster,
 		).Inc()
 	}
@@ -163,7 +195,7 @@ func IsGitHubAPIRequest(req *http.Request) bool {
 // GitHubAPIBucket derives the rate-limit bucket from the request path. It never
 // reads a response: the response's X-RateLimit headers describe whichever
 // bucket answered, which is how a search response once masqueraded as core.
-func GitHubAPIBucket(req *http.Request) string {
+func GitHubAPIBucket(req *http.Request) GitHubAPIBucketName {
 	if req == nil || req.URL == nil {
 		return GitHubAPIBucketCore
 	}

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 - feat: emit the per-caller `github_api_calls_total` and `github_api_rate_limited_total` counters (service, credential, bucket, outcome/class, cluster) from the HTTP transport, deriving the rate-limit bucket from the request path and pre-initialising every bounded label combination; the gauge read now ignores non-core `X-RateLimit-Resource` responses so a search response cannot overwrite the core remaining value. Adds the `CLUSTER` flag (env `CLUSTER`, default `nuke`; run-once defaults to `local`)
-- chore: update `golang.org/x/net` to v0.64.0 (GO-2026-7051, GO-2026-7052) and `golang.org/x/crypto` to v0.60.0; bump Go to 1.27.5 (stdlib advisories GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049)
+- chore: update `golang.org/x/net` to v0.64.0 (GO-2026-7051, GO-2026-7052) and `golang.org/x/crypto` to v0.60.0; bump Go to 1.27.5 (stdlib advisories GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049) in `go.mod`, `Dockerfile` and `hack/build-job.yaml`
 
 ## v0.15.4
 
