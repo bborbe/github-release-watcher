@@ -178,21 +178,36 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	if a.RunOnce {
 		// One poll cycle only. service.Run is CancelOnFirstFinishWait, so
 		// returning here tears the HTTP server and consumers down and the
-		// process exits 0 — the shape a Kubernetes Job needs. A failure is
-		// reported to Sentry and then returned, so the Job fails with its
-		// reason recorded rather than only an exit code; this deliberately
-		// does not go through pollLoop, which would loop instead of returning.
+		// process exits 0 — the shape a Kubernetes Job needs. The HTTP server
+		// runs alongside the poll so Prometheus (the chart annotates the pod
+		// prometheus.io/scrape) can scrape /metrics — and the per-caller
+		// github_api_* counters — while the cycle runs; without it the counters
+		// live only in process memory and are lost when the Job exits. A
+		// failure is reported to Sentry and then returned, so the Job fails
+		// with its reason recorded rather than only an exit code; this
+		// deliberately does not go through pollLoop, which would loop instead
+		// of returning.
 		glog.V(2).Infof("run-once enabled => single poll cycle")
-		if err := poll(ctx); err != nil {
+		serverCtx, stopServer := context.WithCancel(ctx)
+		serverDone := make(chan error, 1)
+		go func() {
+			serverDone <- a.createHTTPServer()(serverCtx)
+		}()
+		pollErr := poll(ctx)
+		stopServer()
+		if err := <-serverDone; err != nil {
+			glog.Warningf("run-once http server: %v", err)
+		}
+		if pollErr != nil {
 			sentryClient.CaptureException(
-				err,
+				pollErr,
 				&sentry.EventHint{
 					Context:           ctx,
-					OriginalException: err,
+					OriginalException: pollErr,
 				},
 				sentry.NewScope(),
 			)
-			return err
+			return pollErr
 		}
 		return nil
 	}
@@ -249,15 +264,22 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 // createHTTPServer serves the mandatory triple (/healthz, /readiness, /metrics)
 // per coding-guidelines/go-k8s-binary-conventions.md plus /trigger, which
 // publishes a TriggerReleaseCheckCommand to Kafka for in-pod consumption by
-// the command consumer (see factory.CreateCommandConsumer).
+// the command consumer (see factory.CreateCommandConsumer). /trigger and
+// /webhook/github-release are registered only when their handlers are wired;
+// in run-once mode they are not, and the server serves the metrics triple for
+// the duration of the poll cycle.
 func (a *application) createHTTPServer() run.Func {
 	return func(ctx context.Context) error {
 		router := mux.NewRouter()
 		router.Path("/healthz").Handler(libhttp.NewPrintHandler("OK"))
 		router.Path("/readiness").Handler(libhttp.NewPrintHandler("OK"))
 		router.Path("/metrics").Handler(promhttp.Handler())
-		router.Path("/trigger").Handler(a.TriggerHandler)
-		router.Path("/webhook/github-release").Handler(a.WebhookHandler)
+		if a.TriggerHandler != nil {
+			router.Path("/trigger").Handler(a.TriggerHandler)
+		}
+		if a.WebhookHandler != nil {
+			router.Path("/webhook/github-release").Handler(a.WebhookHandler)
+		}
 		router.Path("/resetcursor/{repo:.+}").
 			Handler(libhttp.NewDangerousHandlerWrapper(pkg.NewResetCursorHandler(a.CursorPath)))
 		router.Path("/setcursor/{repo:.+}").
