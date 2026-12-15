@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat: emit the per-caller `github_api_calls_total` and `github_api_rate_limited_total` counters (service, credential, bucket, outcome/class, cluster) from the HTTP transport, deriving the rate-limit bucket from the request path and pre-initialising every bounded label combination; the gauge read now ignores non-core `X-RateLimit-Resource` responses so a search response cannot overwrite the core remaining value. Adds the `CLUSTER` flag (env `CLUSTER`, default `nuke`; run-once defaults to `local`)
+- chore: update `golang.org/x/net` to v0.64.0 (GO-2026-7051, GO-2026-7052) and `golang.org/x/crypto` to v0.60.0
+
 ## v0.15.4
 
 - fix: persist the content, head and ETag caches to the cursor PVC so RUN_ONCE reuses them across jobs. RUN_ONCE runs the watcher as a CronJob — a **fresh process every cycle** — so the in-memory content cache (`v0.14.1`) and ETag cache (`v0.15.1`) started empty each job and every repo was re-fetched: the prod job showed **230 `GetContents` 404s in one cycle** vs 58 non-2xx in **2 h** on the long-running StatefulSet, and the per-cycle burn rose instead of falling. `SetCachePath` loads the cache at startup and `SaveCache` writes it at cycle end, to `cache.json` beside the cursor — so the two cache levers survive the process restart

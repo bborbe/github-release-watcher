@@ -158,8 +158,14 @@ type GitHubClient interface {
 // NewGitHubClient returns the production GitHubClient backed by the given HTTP client
 // (typically authenticated via GitHub App installation token). The client's
 // transport is wrapped to observe X-RateLimit-Remaining on every response, so
-// RateLimitRemaining() reflects the shared App token's live quota.
-func NewGitHubClient(httpClient *http.Client, apiBaseURL string) GitHubClient {
+// RateLimitRemaining() reflects the shared App token's live quota. Every round
+// trip is also counted by recorder (per-caller github_api_calls_total /
+// github_api_rate_limited_total); a nil recorder disables counting.
+func NewGitHubClient(
+	httpClient *http.Client,
+	apiBaseURL string,
+	recorder GitHubAPIRecorder,
+) GitHubClient {
 	c := &githubClient{
 		content: map[contentKey]contentEntry{},
 		heads:   map[string]string{},
@@ -180,8 +186,9 @@ func NewGitHubClient(httpClient *http.Client, apiBaseURL string) GitHubClient {
 				githubAPIInflightBound,
 				nil,
 			),
-			set: c.setRateRemaining,
-			log: logNon2xxV2,
+			set:      c.setRateRemaining,
+			log:      logNon2xxV2,
+			recorder: recorder,
 		},
 		libhttp.RetryBackoffOptions{},
 	)
@@ -410,19 +417,32 @@ func (c *githubClient) storeContent(key contentKey, entry contentEntry) {
 // responses that carry the header), so the watcher can expose the shared
 // token's remaining quota without touching each method.
 //
+// GitHub scopes that header to the bucket named by X-RateLimit-Resource:
+// "core" is the shared 12,500/hour token budget, but Search API responses
+// report their own 30/min "search" bucket. Only the "core" bucket is captured;
+// responses without the header (non-GitHub or legacy) are captured
+// defensively.
+//
 // The same capture point logs one line per non-2xx response (status, rate-limit
 // bucket, remaining, Retry-After, body snippet) via log — the only record of
 // whether a 429/403 is primary-quota exhaustion or secondary rate limiting.
 // go-github does not log at its HTTP boundary, so without this line that
 // evidence is lost. A nil log disables it.
+//
+// It also counts every round trip via recorder, transport errors included.
+// A nil recorder disables counting.
 type rateCapturingTransport struct {
-	inner http.RoundTripper
-	set   func(int)
-	log   func(string)
+	inner    http.RoundTripper
+	set      func(int)
+	log      func(string)
+	recorder GitHubAPIRecorder
 }
 
 func (t *rateCapturingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.inner.RoundTrip(req)
+	if t.recorder != nil {
+		t.recorder.Record(req, resp, err)
+	}
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -433,9 +453,12 @@ func (t *rateCapturingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return resp, err
 }
 
-// captureRemaining records the response's remaining quota from the
-// X-RateLimit-Remaining header into the gauge.
+// captureRemaining records the response's remaining quota when it belongs to
+// the core rate-limit bucket.
 func (t *rateCapturingTransport) captureRemaining(resp *http.Response) {
+	if resource := resp.Header.Get("X-RateLimit-Resource"); resource != "" && resource != "core" {
+		return
+	}
 	if v := resp.Header.Get("X-RateLimit-Remaining"); v != "" {
 		if n, parseErr := strconv.Atoi(v); parseErr == nil {
 			t.set(n)
