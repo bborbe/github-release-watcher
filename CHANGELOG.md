@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.16.1
 
 - fix: serve `/healthz`, `/readiness` and `/metrics` while `RUN_ONCE` runs its single poll cycle. The chart annotates the CronJob pod `prometheus.io/scrape=true` on port 9090, but run-once mode returned after `poll()` without starting the HTTP server, so Prometheus got connection refused for the pod's lifetime and the per-caller `github_api_*` counters (and every other watcher metric) were never scraped. The server is now started alongside the poll and stopped when the cycle ends; `/trigger` and `/webhook/github-release` are registered only when their handlers are wired
 
