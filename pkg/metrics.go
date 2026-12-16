@@ -51,8 +51,10 @@ type Metrics interface {
 	IncWebhookSkipped(reason string)
 
 	// SetRateLimitRemaining records the primary rate-limit window's remaining
-	// requests (shared App token). The alert rule on this gauge fires BEFORE
-	// quota exhaustion, catching the 2026-08-23 silent fleet-wide stall.
+	// requests (shared App token). The GitHub client transport publishes it as
+	// each API response arrives (RateLimitMetrics), so the gauge is live for
+	// the whole poll cycle. The alert rule on this gauge fires BEFORE quota
+	// exhaustion, catching the 2026-08-23 silent fleet-wide stall.
 	SetRateLimitRemaining(remaining int)
 }
 
@@ -137,7 +139,7 @@ func newPrometheusMetrics() *prometheusMetrics {
 		rateLimitRemaining: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: metricNamespace,
 			Name:      "rate_limit_remaining",
-			Help:      "Requests remaining in the GitHub primary rate-limit window (shared App token). Zero until the first API response populates it.",
+			Help:      "Requests remaining in the GitHub primary rate-limit window (shared App token), updated from each API response's X-RateLimit-Remaining header. Zero until the first API response populates it.",
 		}),
 	}
 }
