@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.16.2
 
 - fix: publish `github_release_watcher_rate_limit_remaining` from the GitHub client transport as each API response arrives instead of only in the poll-exit `defer` in `Watcher.Poll`. The run-once CronJob runs a single poll cycle, so the gauge read 0 for the whole cycle (the one mid-cycle scrape per pod read 0 while the pod log showed `remaining=9804`) and `RateLimitRemainingCritical` fired on every run for a healthy token. The transport already captures `X-RateLimit-Remaining` on every response; it now pushes that value to the gauge, and `NewGitHubClient` takes a `RateLimitMetrics` observer (the `Metrics` implementation)
 
