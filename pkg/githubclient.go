@@ -155,21 +155,35 @@ type GitHubClient interface {
 	SaveCache(ctx context.Context) error
 }
 
+// RateLimitMetrics is the narrow metrics surface the GitHub client publishes
+// to as each API response arrives: the shared-token primary rate-limit
+// remaining. Publishing on every response (rather than only at poll exit)
+// keeps github_release_watcher_rate_limit_remaining live for the whole
+// run-once cycle, so RateLimitRemainingCritical evaluates on the real value
+// instead of the zero value the gauge holds until the poll returns.
+type RateLimitMetrics interface {
+	SetRateLimitRemaining(remaining int)
+}
+
 // NewGitHubClient returns the production GitHubClient backed by the given HTTP client
 // (typically authenticated via GitHub App installation token). The client's
 // transport is wrapped to observe X-RateLimit-Remaining on every response, so
-// RateLimitRemaining() reflects the shared App token's live quota. Every round
-// trip is also counted by recorder (per-caller github_api_calls_total /
-// github_api_rate_limited_total); a nil recorder disables counting.
+// RateLimitRemaining() reflects the shared App token's live quota and
+// rateLimitMetrics (when non-nil) publishes that value to the gauge as each
+// response arrives. Every round trip is also counted by recorder (per-caller
+// github_api_calls_total / github_api_rate_limited_total); a nil recorder
+// disables counting.
 func NewGitHubClient(
 	httpClient *http.Client,
 	apiBaseURL string,
 	recorder GitHubAPIRecorder,
+	rateLimitMetrics RateLimitMetrics,
 ) GitHubClient {
 	c := &githubClient{
-		content: map[contentKey]contentEntry{},
-		heads:   map[string]string{},
-		etags:   map[string]string{},
+		content:          map[contentKey]contentEntry{},
+		heads:            map[string]string{},
+		etags:            map[string]string{},
+		rateLimitMetrics: rateLimitMetrics,
 	}
 	inner := httpClient.Transport
 	if inner == nil {
@@ -216,9 +230,10 @@ func applyAPIBaseURL(client *gogithub.Client, apiBaseURL string) {
 }
 
 type githubClient struct {
-	client        *gogithub.Client
-	mu            sync.Mutex
-	rateRemaining int
+	client           *gogithub.Client
+	mu               sync.Mutex
+	rateRemaining    int
+	rateLimitMetrics RateLimitMetrics
 
 	// content caches one file read per repo+path, keyed to the commit SHA it
 	// was read at. A file at a given commit is immutable, so an entry whose SHA
@@ -367,6 +382,9 @@ func (c *githubClient) setRateRemaining(n int) {
 	c.mu.Lock()
 	c.rateRemaining = n
 	c.mu.Unlock()
+	if c.rateLimitMetrics != nil {
+		c.rateLimitMetrics.SetRateLimitRemaining(n)
+	}
 }
 
 func (c *githubClient) RateLimitRemaining() int {

@@ -134,6 +134,7 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 			Credential: strconv.FormatInt(a.AppID, 10),
 			Cluster:    a.Cluster,
 		}),
+		metrics,
 	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 	w := a.CreateWatcher(

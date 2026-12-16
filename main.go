@@ -130,6 +130,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 			Credential: strconv.FormatInt(a.AppID, 10),
 			Cluster:    a.Cluster,
 		}),
+		metrics,
 	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
 
