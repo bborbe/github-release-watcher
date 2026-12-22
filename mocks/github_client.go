@@ -13,19 +13,18 @@ import (
 )
 
 type GitHubClient struct {
-	CompareCommitsStub        func(context.Context, pkg.Repo, string, string) (pkg.CommitRange, error)
-	compareCommitsMutex       sync.RWMutex
-	compareCommitsArgsForCall []struct {
+	CommitsSinceLastTagStub        func(context.Context, pkg.Repo, string) (pkg.CommitRange, error)
+	commitsSinceLastTagMutex       sync.RWMutex
+	commitsSinceLastTagArgsForCall []struct {
 		arg1 context.Context
 		arg2 pkg.Repo
 		arg3 string
-		arg4 string
 	}
-	compareCommitsReturns struct {
+	commitsSinceLastTagReturns struct {
 		result1 pkg.CommitRange
 		result2 error
 	}
-	compareCommitsReturnsOnCall map[int]struct {
+	commitsSinceLastTagReturnsOnCall map[int]struct {
 		result1 pkg.CommitRange
 		result2 error
 	}
@@ -116,20 +115,6 @@ type GitHubClient struct {
 		result1 string
 		result2 error
 	}
-	ListAllTagsStub        func(context.Context, pkg.Repo) ([]string, error)
-	listAllTagsMutex       sync.RWMutex
-	listAllTagsArgsForCall []struct {
-		arg1 context.Context
-		arg2 pkg.Repo
-	}
-	listAllTagsReturns struct {
-		result1 []string
-		result2 error
-	}
-	listAllTagsReturnsOnCall map[int]struct {
-		result1 []string
-		result2 error
-	}
 	ListReposStub        func(context.Context, string) ([]pkg.Repo, error)
 	listReposMutex       sync.RWMutex
 	listReposArgsForCall []struct {
@@ -188,21 +173,20 @@ type GitHubClient struct {
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *GitHubClient) CompareCommits(arg1 context.Context, arg2 pkg.Repo, arg3 string, arg4 string) (pkg.CommitRange, error) {
-	fake.compareCommitsMutex.Lock()
-	ret, specificReturn := fake.compareCommitsReturnsOnCall[len(fake.compareCommitsArgsForCall)]
-	fake.compareCommitsArgsForCall = append(fake.compareCommitsArgsForCall, struct {
+func (fake *GitHubClient) CommitsSinceLastTag(arg1 context.Context, arg2 pkg.Repo, arg3 string) (pkg.CommitRange, error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	ret, specificReturn := fake.commitsSinceLastTagReturnsOnCall[len(fake.commitsSinceLastTagArgsForCall)]
+	fake.commitsSinceLastTagArgsForCall = append(fake.commitsSinceLastTagArgsForCall, struct {
 		arg1 context.Context
 		arg2 pkg.Repo
 		arg3 string
-		arg4 string
-	}{arg1, arg2, arg3, arg4})
-	stub := fake.CompareCommitsStub
-	fakeReturns := fake.compareCommitsReturns
-	fake.recordInvocation("CompareCommits", []interface{}{arg1, arg2, arg3, arg4})
-	fake.compareCommitsMutex.Unlock()
+	}{arg1, arg2, arg3})
+	stub := fake.CommitsSinceLastTagStub
+	fakeReturns := fake.commitsSinceLastTagReturns
+	fake.recordInvocation("CommitsSinceLastTag", []interface{}{arg1, arg2, arg3})
+	fake.commitsSinceLastTagMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2, arg3, arg4)
+		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -210,46 +194,46 @@ func (fake *GitHubClient) CompareCommits(arg1 context.Context, arg2 pkg.Repo, ar
 	return fakeReturns.result1, fakeReturns.result2
 }
 
-func (fake *GitHubClient) CompareCommitsCallCount() int {
-	fake.compareCommitsMutex.RLock()
-	defer fake.compareCommitsMutex.RUnlock()
-	return len(fake.compareCommitsArgsForCall)
+func (fake *GitHubClient) CommitsSinceLastTagCallCount() int {
+	fake.commitsSinceLastTagMutex.RLock()
+	defer fake.commitsSinceLastTagMutex.RUnlock()
+	return len(fake.commitsSinceLastTagArgsForCall)
 }
 
-func (fake *GitHubClient) CompareCommitsCalls(stub func(context.Context, pkg.Repo, string, string) (pkg.CommitRange, error)) {
-	fake.compareCommitsMutex.Lock()
-	defer fake.compareCommitsMutex.Unlock()
-	fake.CompareCommitsStub = stub
+func (fake *GitHubClient) CommitsSinceLastTagCalls(stub func(context.Context, pkg.Repo, string) (pkg.CommitRange, error)) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = stub
 }
 
-func (fake *GitHubClient) CompareCommitsArgsForCall(i int) (context.Context, pkg.Repo, string, string) {
-	fake.compareCommitsMutex.RLock()
-	defer fake.compareCommitsMutex.RUnlock()
-	argsForCall := fake.compareCommitsArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+func (fake *GitHubClient) CommitsSinceLastTagArgsForCall(i int) (context.Context, pkg.Repo, string) {
+	fake.commitsSinceLastTagMutex.RLock()
+	defer fake.commitsSinceLastTagMutex.RUnlock()
+	argsForCall := fake.commitsSinceLastTagArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
-func (fake *GitHubClient) CompareCommitsReturns(result1 pkg.CommitRange, result2 error) {
-	fake.compareCommitsMutex.Lock()
-	defer fake.compareCommitsMutex.Unlock()
-	fake.CompareCommitsStub = nil
-	fake.compareCommitsReturns = struct {
+func (fake *GitHubClient) CommitsSinceLastTagReturns(result1 pkg.CommitRange, result2 error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = nil
+	fake.commitsSinceLastTagReturns = struct {
 		result1 pkg.CommitRange
 		result2 error
 	}{result1, result2}
 }
 
-func (fake *GitHubClient) CompareCommitsReturnsOnCall(i int, result1 pkg.CommitRange, result2 error) {
-	fake.compareCommitsMutex.Lock()
-	defer fake.compareCommitsMutex.Unlock()
-	fake.CompareCommitsStub = nil
-	if fake.compareCommitsReturnsOnCall == nil {
-		fake.compareCommitsReturnsOnCall = make(map[int]struct {
+func (fake *GitHubClient) CommitsSinceLastTagReturnsOnCall(i int, result1 pkg.CommitRange, result2 error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = nil
+	if fake.commitsSinceLastTagReturnsOnCall == nil {
+		fake.commitsSinceLastTagReturnsOnCall = make(map[int]struct {
 			result1 pkg.CommitRange
 			result2 error
 		})
 	}
-	fake.compareCommitsReturnsOnCall[i] = struct {
+	fake.commitsSinceLastTagReturnsOnCall[i] = struct {
 		result1 pkg.CommitRange
 		result2 error
 	}{result1, result2}
@@ -644,71 +628,6 @@ func (fake *GitHubClient) GetMasterSHAReturnsOnCall(i int, result1 string, resul
 	}
 	fake.getMasterSHAReturnsOnCall[i] = struct {
 		result1 string
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *GitHubClient) ListAllTags(arg1 context.Context, arg2 pkg.Repo) ([]string, error) {
-	fake.listAllTagsMutex.Lock()
-	ret, specificReturn := fake.listAllTagsReturnsOnCall[len(fake.listAllTagsArgsForCall)]
-	fake.listAllTagsArgsForCall = append(fake.listAllTagsArgsForCall, struct {
-		arg1 context.Context
-		arg2 pkg.Repo
-	}{arg1, arg2})
-	stub := fake.ListAllTagsStub
-	fakeReturns := fake.listAllTagsReturns
-	fake.recordInvocation("ListAllTags", []interface{}{arg1, arg2})
-	fake.listAllTagsMutex.Unlock()
-	if stub != nil {
-		return stub(arg1, arg2)
-	}
-	if specificReturn {
-		return ret.result1, ret.result2
-	}
-	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *GitHubClient) ListAllTagsCallCount() int {
-	fake.listAllTagsMutex.RLock()
-	defer fake.listAllTagsMutex.RUnlock()
-	return len(fake.listAllTagsArgsForCall)
-}
-
-func (fake *GitHubClient) ListAllTagsCalls(stub func(context.Context, pkg.Repo) ([]string, error)) {
-	fake.listAllTagsMutex.Lock()
-	defer fake.listAllTagsMutex.Unlock()
-	fake.ListAllTagsStub = stub
-}
-
-func (fake *GitHubClient) ListAllTagsArgsForCall(i int) (context.Context, pkg.Repo) {
-	fake.listAllTagsMutex.RLock()
-	defer fake.listAllTagsMutex.RUnlock()
-	argsForCall := fake.listAllTagsArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
-}
-
-func (fake *GitHubClient) ListAllTagsReturns(result1 []string, result2 error) {
-	fake.listAllTagsMutex.Lock()
-	defer fake.listAllTagsMutex.Unlock()
-	fake.ListAllTagsStub = nil
-	fake.listAllTagsReturns = struct {
-		result1 []string
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *GitHubClient) ListAllTagsReturnsOnCall(i int, result1 []string, result2 error) {
-	fake.listAllTagsMutex.Lock()
-	defer fake.listAllTagsMutex.Unlock()
-	fake.ListAllTagsStub = nil
-	if fake.listAllTagsReturnsOnCall == nil {
-		fake.listAllTagsReturnsOnCall = make(map[int]struct {
-			result1 []string
-			result2 error
-		})
-	}
-	fake.listAllTagsReturnsOnCall[i] = struct {
-		result1 []string
 		result2 error
 	}{result1, result2}
 }

@@ -42,7 +42,11 @@ const (
 	reasonRangeError        = "range_error"
 )
 
-// ErrCommitRangeUnresolvable is returned by GitHubClient.CompareCommits when
+// ErrNoSemverTag is returned by GitHubClient.CommitsSinceLastTag for a repo
+// without a vX.Y.Z tag.
+var ErrNoSemverTag = stderrors.New("no semver tag")
+
+// ErrCommitRangeUnresolvable is returned by GitHubClient.CommitsSinceLastTag when
 // GitHub knows no such range: one end was force-pushed away or
 // garbage-collected, or the refs share no history.
 var ErrCommitRangeUnresolvable = stderrors.New("commit range unresolvable")
@@ -56,6 +60,7 @@ type RangeCommit struct {
 
 // CommitRange is GitHub's comparison of base...head.
 type CommitRange struct {
+	BaseTag      string        // highest semver tag, the base of the range
 	BaseSHA      string        // commit the base ref resolves to
 	TotalCommits int           // size of the whole range
 	Commits      []RangeCommit // returned commits; fewer than TotalCommits means truncated
@@ -199,28 +204,18 @@ func readCommitRange(
 		result.reason = reasonChangelogMissing
 		return result, errors.Errorf(ctx, "CHANGELOG.md not found")
 	}
-	tags, err := ghClient.ListAllTags(ctx, release.Repo)
+	commitRange, err := ghClient.CommitsSinceLastTag(ctx, release.Repo, release.HeadSHA)
 	if err != nil {
-		result.reason = reasonRangeError
-		return result, errors.Wrap(ctx, err, "list tags")
-	}
-	tag := highestSemverTag(tags)
-	if tag == "" {
-		result.reason = reasonRangeNoTag
-		return result, errors.Errorf(ctx, "no semver tag among %d tags", len(tags))
-	}
-	result.from = tag
-	commitRange, err := ghClient.CompareCommits(ctx, release.Repo, tag, release.HeadSHA)
-	if err != nil {
-		result.reason = reasonRangeError
-		if stderrors.Is(err, ErrCommitRangeUnresolvable) {
+		result.from = commitRange.BaseTag
+		switch {
+		case stderrors.Is(err, ErrNoSemverTag):
+			result.reason = reasonRangeNoTag
+		case stderrors.Is(err, ErrCommitRangeUnresolvable):
 			result.reason = reasonRangeUnresolvable
+		default:
+			result.reason = reasonRangeError
 		}
-		return result, errors.Wrapf(ctx, err, "compare %s...%s", tag, release.HeadSHA)
-	}
-	if commitRange.BaseSHA == "" {
-		result.reason = reasonRangeUnresolvable
-		return result, errors.Errorf(ctx, "compare has no base commit for tag %s", tag)
+		return result, errors.Wrap(ctx, err, "commits since last tag")
 	}
 	result.from = commitRange.BaseSHA
 	if commitRange.TotalCommits > len(commitRange.Commits) {
@@ -237,17 +232,17 @@ func readCommitRange(
 }
 
 // rangeEmittedMessage formats the log line for a task emitted from a range.
-func rangeEmittedMessage(repoKey string, r rangeResult) string {
+func rangeEmittedMessage(repoKey, from, to string, releasable int) string {
 	return fmt.Sprintf(
 		"github-release-watcher emitted release task repo=%s range=%s..%s releasable=%d",
-		repoKey, r.from, r.to, r.releasable,
+		repoKey, from, to, releasable,
 	)
 }
 
 // rangeFaultMessage formats the error line for a range that cannot be read.
-func rangeFaultMessage(repoKey string, r rangeResult, err error) string {
+func rangeFaultMessage(repoKey, reason, from, to string, err error) string {
 	return fmt.Sprintf(
 		"github-release-watcher cannot read commit range repo=%s reason=%s range=%s..%s err=%v",
-		repoKey, r.reason, r.from, r.to, err,
+		repoKey, reason, from, to, err,
 	)
 }

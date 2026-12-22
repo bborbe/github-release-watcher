@@ -18,7 +18,8 @@ import (
 
 // Watcher polls GitHub for repos with something to release — a non-empty
 // ## Unreleased, or releasable commits since the last tag for repos that opted
-// into `changelog: from-commits` — and publishes CreateTaskCommands to Kafka for github-releaser-agent to consume.
+// into `changelog: from-commits` — and publishes CreateTaskCommands to Kafka
+// for github-releaser-agent to consume.
 type Watcher interface {
 	// Poll runs one scan cycle. Safe to call repeatedly on an interval.
 	//
@@ -256,7 +257,9 @@ func (w *watcher) publish(
 		return ""
 	}
 	if release.FromCommits {
-		glog.V(2).Info(rangeEmittedMessage(key, commitRange))
+		glog.V(2).Info(rangeEmittedMessage(
+			key, commitRange.from, commitRange.to, commitRange.releasable,
+		))
 	}
 	// Update the existing entry rather than replacing it — the backstop
 	// already wrote LastBuiltTag into the same struct, and a fresh
@@ -284,7 +287,7 @@ func (w *watcher) checkCommitRange(
 	}
 	result, err := readCommitRange(ctx, w.ghClient, release)
 	if err != nil {
-		glog.Error(rangeFaultMessage(key, result, err))
+		glog.Error(rangeFaultMessage(key, result.reason, result.from, result.to, err))
 		if stderrors.Is(err, ErrRateLimited) {
 			return result, "rate_limited"
 		}

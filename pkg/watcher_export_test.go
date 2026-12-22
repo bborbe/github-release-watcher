@@ -12,21 +12,10 @@ var (
 	CountReleasable      = countReleasable
 	HasUnreleasedHeading = hasUnreleasedHeading
 	HighestSemverTag     = highestSemverTag
+	RangeEmittedMessage  = rangeEmittedMessage
+	RangeFaultMessage    = rangeFaultMessage
 )
 
-// RangeEmittedMessage renders the emitted-task line from plain values.
-func RangeEmittedMessage(repoKey, from, to string, releasable int) string {
-	return rangeEmittedMessage(repoKey, rangeResult{from: from, to: to, releasable: releasable})
-}
-
-// RangeFaultMessage renders the unreadable-range line from plain values.
-func RangeFaultMessage(repoKey, reason, from, to string, err error) string {
-	return rangeFaultMessage(repoKey, rangeResult{reason: reason, from: from, to: to}, err)
-}
-
-// Compile-time guard: keep the public surface tightly aligned with the
-// internal helper. If filterSkipMessage's signature ever drifts, this file
-// fails to build and the test breakage is local.
 var _ = func(repoKey, reason string) string {
 	return filterSkipMessage(repoKey, reason)
 }
