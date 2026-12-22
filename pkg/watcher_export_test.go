@@ -8,9 +8,14 @@ package pkg
 // test package. The _test.go suffix keeps this file out of production builds.
 var FilterSkipMessage = filterSkipMessage
 
-// Compile-time guard: keep the public surface tightly aligned with the
-// internal helper. If filterSkipMessage's signature ever drifts, this file
-// fails to build and the test breakage is local.
+var (
+	CountReleasable      = countReleasable
+	HasUnreleasedHeading = hasUnreleasedHeading
+	HighestSemverTag     = highestSemverTag
+	RangeEmittedMessage  = rangeEmittedMessage
+	RangeFaultMessage    = rangeFaultMessage
+)
+
 var _ = func(repoKey, reason string) string {
 	return filterSkipMessage(repoKey, reason)
 }

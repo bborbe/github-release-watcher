@@ -13,6 +13,21 @@ import (
 )
 
 type GitHubClient struct {
+	CommitsSinceLastTagStub        func(context.Context, pkg.Repo, string) (pkg.CommitRange, error)
+	commitsSinceLastTagMutex       sync.RWMutex
+	commitsSinceLastTagArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.Repo
+		arg3 string
+	}
+	commitsSinceLastTagReturns struct {
+		result1 pkg.CommitRange
+		result2 error
+	}
+	commitsSinceLastTagReturnsOnCall map[int]struct {
+		result1 pkg.CommitRange
+		result2 error
+	}
 	GetChangelogContentStub        func(context.Context, pkg.Repo) ([]byte, error)
 	getChangelogContentMutex       sync.RWMutex
 	getChangelogContentArgsForCall []struct {
@@ -156,6 +171,72 @@ type GitHubClient struct {
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
+}
+
+func (fake *GitHubClient) CommitsSinceLastTag(arg1 context.Context, arg2 pkg.Repo, arg3 string) (pkg.CommitRange, error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	ret, specificReturn := fake.commitsSinceLastTagReturnsOnCall[len(fake.commitsSinceLastTagArgsForCall)]
+	fake.commitsSinceLastTagArgsForCall = append(fake.commitsSinceLastTagArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.Repo
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.CommitsSinceLastTagStub
+	fakeReturns := fake.commitsSinceLastTagReturns
+	fake.recordInvocation("CommitsSinceLastTag", []interface{}{arg1, arg2, arg3})
+	fake.commitsSinceLastTagMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *GitHubClient) CommitsSinceLastTagCallCount() int {
+	fake.commitsSinceLastTagMutex.RLock()
+	defer fake.commitsSinceLastTagMutex.RUnlock()
+	return len(fake.commitsSinceLastTagArgsForCall)
+}
+
+func (fake *GitHubClient) CommitsSinceLastTagCalls(stub func(context.Context, pkg.Repo, string) (pkg.CommitRange, error)) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = stub
+}
+
+func (fake *GitHubClient) CommitsSinceLastTagArgsForCall(i int) (context.Context, pkg.Repo, string) {
+	fake.commitsSinceLastTagMutex.RLock()
+	defer fake.commitsSinceLastTagMutex.RUnlock()
+	argsForCall := fake.commitsSinceLastTagArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *GitHubClient) CommitsSinceLastTagReturns(result1 pkg.CommitRange, result2 error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = nil
+	fake.commitsSinceLastTagReturns = struct {
+		result1 pkg.CommitRange
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *GitHubClient) CommitsSinceLastTagReturnsOnCall(i int, result1 pkg.CommitRange, result2 error) {
+	fake.commitsSinceLastTagMutex.Lock()
+	defer fake.commitsSinceLastTagMutex.Unlock()
+	fake.CommitsSinceLastTagStub = nil
+	if fake.commitsSinceLastTagReturnsOnCall == nil {
+		fake.commitsSinceLastTagReturnsOnCall = make(map[int]struct {
+			result1 pkg.CommitRange
+			result2 error
+		})
+	}
+	fake.commitsSinceLastTagReturnsOnCall[i] = struct {
+		result1 pkg.CommitRange
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *GitHubClient) GetChangelogContent(arg1 context.Context, arg2 pkg.Repo) ([]byte, error) {

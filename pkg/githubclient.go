@@ -86,6 +86,17 @@ type GitHubClient interface {
 	// healthy "nothing to recover" — a silent dead path rather than a failure.
 	ListTags(ctx context.Context, repo Repo) ([]string, error)
 
+	// CommitsSinceLastTag returns the commits from the repo's highest vX.Y.Z
+	// tag to head, oldest first. It reads every tag page, because the highest
+	// version is not guaranteed to be on the first one, and then compares with
+	// one unpaginated request: GitHub caps that at 250 commits, which shows as
+	// TotalCommits > len(Commits).
+	//
+	// Returns ErrNoSemverTag without such a tag and ErrCommitRangeUnresolvable
+	// when GitHub answers 404 for the range. BaseTag is set whenever it is known,
+	// also on error.
+	CommitsSinceLastTag(ctx context.Context, repo Repo, head string) (CommitRange, error)
+
 	// GetCommitEpoch returns the committer date, in Unix seconds, of the commit
 	// the given ref resolves to.
 	//
@@ -771,6 +782,74 @@ func (c *githubClient) ListTags(ctx context.Context, repo Repo) ([]string, error
 		names = append(names, tag.GetName())
 	}
 	return names, nil
+}
+
+// allTags returns every tag name of the repo. Unlike ListTags, a repo that is
+// not visible (404) is an error here, not an empty list.
+func (c *githubClient) allTags(ctx context.Context, repo Repo) ([]string, error) {
+	names := make([]string, 0, 100)
+	opts := &gogithub.ListOptions{PerPage: 100}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, errors.Wrap(ctx, ctx.Err(), "list all tags cancelled")
+		default:
+		}
+		tags, resp, err := c.client.Repositories.ListTags(ctx, repo.Owner, repo.Name, opts)
+		if err != nil {
+			return nil, c.wrapRateLimitErr(
+				ctx, err, "list all tags %s/%s page=%d", repo.Owner, repo.Name, opts.Page,
+			)
+		}
+		for _, tag := range tags {
+			names = append(names, tag.GetName())
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return names, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
+// CommitsSinceLastTag implements GitHubClient.
+func (c *githubClient) CommitsSinceLastTag(
+	ctx context.Context,
+	repo Repo,
+	head string,
+) (CommitRange, error) {
+	tags, err := c.allTags(ctx, repo)
+	if err != nil {
+		return CommitRange{}, err
+	}
+	result := CommitRange{BaseTag: highestSemverTag(tags)}
+	if result.BaseTag == "" {
+		return result, ErrNoSemverTag
+	}
+	comparison, _, err := c.client.Repositories.CompareCommits(
+		ctx, repo.Owner, repo.Name, result.BaseTag, head, nil,
+	)
+	if err != nil {
+		if isNotFound(err) {
+			return result, ErrCommitRangeUnresolvable
+		}
+		return result, c.wrapRateLimitErr(
+			ctx, err, "compare %s/%s %s...%s", repo.Owner, repo.Name, result.BaseTag, head,
+		)
+	}
+	result.BaseSHA = comparison.GetBaseCommit().GetSHA()
+	if result.BaseSHA == "" {
+		return result, ErrCommitRangeUnresolvable
+	}
+	result.TotalCommits = comparison.GetTotalCommits()
+	result.Commits = make([]RangeCommit, 0, len(comparison.Commits))
+	for _, commit := range comparison.Commits {
+		result.Commits = append(result.Commits, RangeCommit{
+			SHA:     commit.GetSHA(),
+			Message: commit.GetCommit().GetMessage(),
+			Parents: len(commit.Parents),
+		})
+	}
+	return result, nil
 }
 
 // GetCommitEpoch returns the committer date of the commit ref resolves to.

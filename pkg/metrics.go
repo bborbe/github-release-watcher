@@ -20,9 +20,14 @@ type Metrics interface {
 	// IncReposScanned — increment by N repos scanned in the cycle (cardinality: none).
 	IncReposScanned(n int)
 
-	// IncFilterSkipped — reason: "empty_unreleased" | "auto_release" | "sha_unchanged" | "scope" | "fork" | "image_exists" | "registry_unreachable"
+	// IncFilterSkipped — reason: "empty_unreleased" | "auto_release" | "sha_unchanged" | "scope" | "fork" | "image_exists" | "registry_unreachable" |
+	// "no_releasable_commits" | "changelog_missing" | "range_no_tag" | "range_unresolvable" | "range_truncated" | "range_error"
 	//
-	// The last two are the build dispatch's pre-flight, per
+	// "no_releasable_commits" is a from-commits repo with nothing to release;
+	// the reasons after it mean its commit range could not be read, and each is
+	// also logged as an error.
+	//
+	// "image_exists" and "registry_unreachable" are the build dispatch's pre-flight, per
 	// [[Release-to-Kaniko Build Trigger Design]] § Decision 4: "image_exists"
 	// means the tag is already published (skip), "registry_unreachable" means
 	// the check itself failed and the dispatch was skipped fail-closed. Sharing
@@ -157,6 +162,8 @@ func (m *prometheusMetrics) preInitialise() {
 	for _, r := range []string{
 		"empty_unreleased", "auto_release", "sha_unchanged", "scope", "fork",
 		"image_exists", "registry_unreachable",
+		reasonNoReleasableCommits, reasonChangelogMissing, reasonRangeNoTag,
+		reasonRangeUnresolvable, reasonRangeTruncated, reasonRangeError,
 	} {
 		m.filterSkippedTotal.WithLabelValues(r).Add(0)
 	}

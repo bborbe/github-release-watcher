@@ -1,6 +1,6 @@
 # github-release-watcher
 
-Polls the GitHub API for repositories with a non-empty `## Unreleased` block in `CHANGELOG.md` and publishes a `CreateTaskCommand` to Kafka per affected repo so the [`github-releaser-agent`](https://github.com/bborbe/github-releaser-agent) picks each up and cuts the release autonomously.
+Polls the GitHub API for repositories with something to release — a non-empty `## Unreleased` block in `CHANGELOG.md`, or releasable commits since the last tag for repos that set `changelog: from-commits` — and publishes a `CreateTaskCommand` to Kafka per affected repo so the [`github-releaser-agent`](https://github.com/bborbe/github-releaser-agent) picks each up and cuts the release autonomously.
 
 The watcher is the **producer** half of the pipeline. It never modifies the target repo — no commit, no tag, no push. The agent owns release execution.
 
@@ -24,17 +24,42 @@ On each poll cycle:
 2. For each repo in scope (filtered against `REPO_ALLOWLIST`):
    - Fetch master HEAD SHA.
    - Fetch `CHANGELOG.md`; parse `## Unreleased` bullet count + first-section flag + latest version header.
-   - Fetch `.maintainer.yaml` to read `release.autoRelease` + `release.allowFork`; the watcher proceeds only when `autoRelease` is `true` (trust gate — repos without the file are skipped).
+   - Fetch `.maintainer.yaml` to read `release.autoRelease`, `release.allowFork` and `changelog`; the watcher proceeds only when `autoRelease` is `true` (trust gate — repos without the file are skipped).
 3. **Apply filter chain** (skip if ANY votes skip):
    - `RepoAllowlistFilter` — host-qualified scope filter
-   - `EmptyUnreleasedFilter` — skip repos whose `## Unreleased` has zero bullets
+   - `EmptyUnreleasedFilter` — skip repos whose `## Unreleased` has zero bullets. Does not apply to from-commits repos (see [Commit-Range Trigger](#commit-range-trigger)); a repo with neither the heading nor the opt-in is skipped here, because the releaser cannot release it
    - `AutoReleaseFilter` — gate; passes only when `.maintainer.yaml: release.autoRelease: true`, skips every other shape (file absent, key absent, false)
    - `ForkFilter` — gate; non-forks always pass; a fork passes only when `.maintainer.yaml: release.allowFork: true`, otherwise skipped with reason `fork` (logged with the repo name — a fork stuck here without `allowFork` set is debuggable from logs alone)
    - `SHAUnchangedFilter` — skip if cursor already records this master HEAD (cursor-aware, composed per-cycle)
-4. **Publish** `CreateTaskCommand` per non-skipped repo.
-5. **Save cursor** at `/data/cursor.json` (per-repo `LastSeenMasterSHA`, atomic temp+rename).
+4. **Read the commit range** of a from-commits repo that passed the chain; skip it unless the range has a releasable commit.
+5. **Publish** `CreateTaskCommand` per non-skipped repo.
+6. **Save cursor** at `/data/cursor.json` (per-repo `LastSeenMasterSHA`, atomic temp+rename).
 
 Cycle abort (no cursor save) on GitHub 5xx, rate limit, or `ListRepos` failure — next cycle resumes from the same cursor.
+
+## Commit-Range Trigger
+
+A repo is judged on its commits instead of its `## Unreleased` bullets when both hold:
+
+- `.maintainer.yaml` has `changelog: from-commits`
+- `CHANGELOG.md` has no literal `## Unreleased` heading (case-insensitive). While the heading exists, the bullets decide. Other headings such as `## License` or `## WIP` do not count, which is the rule the releaser uses.
+
+The range is the highest `vX.Y.Z` tag to master HEAD. A commit is releasable when it is not a merge, its subject starts with `feat:`, `fix:`, `perf:` or `revert:` (optional scope and `!`), and it has no `Changelog: skip` trailer. These rules are ported from `github-releaser-agent` (`pkg/githubcommits`) and must stay in step with it; see `pkg/commitrange.go`.
+
+An emitted task logs the repo and `range=<from-SHA>..<to-SHA>`. Otherwise the repo is skipped with one of these reasons:
+
+| Reason | Meaning |
+|---|---|
+| `no_releasable_commits` | Nothing to release. Recorded in the cursor, so an unchanged HEAD is not compared again |
+| `range_unresolvable` | GitHub cannot resolve the range, e.g. after a force-push |
+| `range_truncated` | More commits than one compare response holds (250); the releaser would write an incomplete section |
+| `range_no_tag` | No `vX.Y.Z` tag yet. The releaser cannot compare without one; a `## Unreleased` section gets the first release out |
+| `range_error` | Any other GitHub API failure |
+| `changelog_missing` | No `CHANGELOG.md`; the releaser fails without it |
+
+All reasons except `no_releasable_commits` are faults: each logs an error line with the repo, reason and range, leaves the other repos alone, and is retried on every poll. A rate limit aborts the whole cycle, as everywhere else.
+
+`/trigger`, `force` and webhook-scoped checks run the same code. A webhook push that touches neither `CHANGELOG.md` nor `.maintainer.yaml` is still dropped by the webhook handler, so a normal merge in a from-commits repo is picked up by the next poll.
 
 ## Task Contract
 
@@ -106,7 +131,7 @@ No `/check` or `/trigger` endpoint — release work is one-task-per-repo-per-mas
 | `github_release_watcher_poll_cycle_total{result}` | `result=success\|github_error\|rate_limited` | Poll health |
 | `github_release_watcher_published_total{status}` | `status=create\|skipped\|error` | Per-cycle task emission |
 | `github_release_watcher_repos_scanned_total` | none | Sanity check on scope filter |
-| `github_release_watcher_filter_skipped_total{reason}` | `reason=empty_unreleased\|auto_release\|sha_unchanged\|scope\|fork` | Filter chain visibility |
+| `github_release_watcher_filter_skipped_total{reason}` | `reason=empty_unreleased\|auto_release\|sha_unchanged\|scope\|fork`, plus the [commit-range reasons](#commit-range-trigger) | Filter chain visibility |
 
 ## Development
 
