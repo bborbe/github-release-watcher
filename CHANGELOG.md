@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat: trigger a release from the commit range since the last tag for repos that set `changelog: from-commits` and have no `## Unreleased` heading. Such a repo was skipped as `empty_unreleased` on every poll, so it never released. A commit counts under the same rules `github-releaser-agent` uses; a range with none is skipped as `no_releasable_commits`, and a range that cannot be read logs an error naming the repo and reason and is retried on the next poll. All other repos behave as before and cost no extra API calls. Updates `github.com/bborbe/maintainer` to v0.56.0 for the `changelog` key
+
 ## v0.16.2
 
 - fix: publish `github_release_watcher_rate_limit_remaining` from the GitHub client transport as each API response arrives instead of only in the poll-exit `defer` in `Watcher.Poll`. The run-once CronJob runs a single poll cycle, so the gauge read 0 for the whole cycle (the one mid-cycle scrape per pod read 0 while the pod log showed `remaining=9804`) and `RateLimitRemainingCritical` fired on every run for a healthy token. The transport already captures `X-RateLimit-Remaining` on every response; it now pushes that value to the gauge, and `NewGitHubClient` takes a `RateLimitMetrics` observer (the `Metrics` implementation)

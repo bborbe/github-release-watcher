@@ -16,8 +16,9 @@ import (
 
 //counterfeiter:generate -o ../mocks/watcher.go --fake-name Watcher . Watcher
 
-// Watcher polls GitHub for repos with non-empty ## Unreleased and publishes
-// CreateTaskCommands to Kafka for github-releaser-agent to consume.
+// Watcher polls GitHub for repos with something to release — a non-empty
+// ## Unreleased, or releasable commits since the last tag for repos that opted
+// into `changelog: from-commits` — and publishes CreateTaskCommands to Kafka for github-releaser-agent to consume.
 type Watcher interface {
 	// Poll runs one scan cycle. Safe to call repeatedly on an interval.
 	//
@@ -95,7 +96,8 @@ type watcher struct {
 //     c. GetMaintainerConfig
 //     d. Build Release struct
 //     e. taskCreationFilter.Skip(release) — bump filter metric on returned label
-//     f. publisher.PublishCreate(release) — update cursor on true return
+//     f. from-commits repos only: read the commit range since the last tag
+//     g. publisher.PublishCreate(release) — update cursor on true return
 //  4. SaveCursor (skip on abort)
 //  5. IncPollCycle("success")
 func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string) error {
@@ -140,7 +142,7 @@ func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string)
 		)
 	}
 
-	abortReason := w.processRepos(ctx, cursorState, repos, cycleFilter)
+	abortReason := w.processRepos(ctx, cursorState, repos, cycleFilter, skipSHAUnchanged)
 	if abortReason != "" {
 		w.metrics.IncPollCycle(abortReason)
 		// Do NOT save cursor on abort — next cycle resumes from same state.
@@ -174,6 +176,7 @@ func (w *watcher) processRepos(
 	cursorState *Cursor,
 	repos []Repo,
 	cycleFilter filter.TaskCreationFilter,
+	skipSHAUnchanged bool,
 ) string {
 	for _, repo := range repos {
 		select {
@@ -204,6 +207,7 @@ func (w *watcher) processRepos(
 			AutoRelease:       release.AutoRelease,
 			Fork:              repo.Fork,
 			AllowFork:         release.AllowFork,
+			FromCommits:       release.FromCommits,
 		}
 		if reason := cycleFilter.Skip(filterInput); reason != "" {
 			w.metrics.IncFilterSkipped(reason)
@@ -222,16 +226,83 @@ func (w *watcher) processRepos(
 			continue
 		}
 
-		if w.publisher.PublishCreate(ctx, release) {
-			// Update the existing entry rather than replacing it — the backstop
-			// already wrote LastBuiltTag into the same struct, and a fresh
-			// &RepoState{} here would silently erase it, making the backstop
-			// re-dispatch the same tag every cycle.
-			state := w.repoState(cursorState, repo.Key())
-			state.LastSeenMasterSHA = release.HeadSHA
+		if abortReason := w.publish(ctx, cursorState, release, skipSHAUnchanged); abortReason != "" {
+			return abortReason
 		}
 	}
 	return ""
+}
+
+// publish emits the task for a release that passed every filter and records
+// its head in the cursor. A from-commits release is judged on its commit range
+// first: here rather than earlier, because that is the only step that costs
+// extra GitHub calls. A non-empty return aborts the cycle.
+func (w *watcher) publish(
+	ctx context.Context,
+	cursorState *Cursor,
+	release Release,
+	force bool,
+) string {
+	key := release.Repo.Key()
+	var commitRange rangeResult
+	if release.FromCommits {
+		var abortReason string
+		commitRange, abortReason = w.checkCommitRange(ctx, cursorState, release, force)
+		if abortReason != "" || commitRange.reason != "" {
+			return abortReason
+		}
+	}
+	if !w.publisher.PublishCreate(ctx, release) {
+		return ""
+	}
+	if release.FromCommits {
+		glog.V(2).Info(rangeEmittedMessage(key, commitRange))
+	}
+	// Update the existing entry rather than replacing it — the backstop
+	// already wrote LastBuiltTag into the same struct, and a fresh
+	// &RepoState{} here would silently erase it, making the backstop
+	// re-dispatch the same tag every cycle.
+	w.repoState(cursorState, key).LastSeenMasterSHA = release.HeadSHA
+	return ""
+}
+
+// checkCommitRange judges a from-commits release on its commit range. A
+// non-empty result.reason means skip this repo; the skip is already counted and
+// logged. A non-empty abort reason ends the cycle, as for every other rate
+// limit. A fault only skips this repo and leaves the cursor alone, so the next
+// poll retries it.
+func (w *watcher) checkCommitRange(
+	ctx context.Context,
+	cursorState *Cursor,
+	release Release,
+	force bool,
+) (rangeResult, string) {
+	key := release.Repo.Key()
+	state := cursorState.Repos[key]
+	if !force && state != nil && state.NoReleasableSHA == release.HeadSHA {
+		return w.skipNoReleasable(key), ""
+	}
+	result, err := readCommitRange(ctx, w.ghClient, release)
+	if err != nil {
+		glog.Error(rangeFaultMessage(key, result, err))
+		if stderrors.Is(err, ErrRateLimited) {
+			return result, "rate_limited"
+		}
+		w.metrics.IncFilterSkipped(result.reason)
+		return result, ""
+	}
+	if result.reason != "" {
+		w.repoState(cursorState, key).NoReleasableSHA = release.HeadSHA
+		return w.skipNoReleasable(key), ""
+	}
+	return result, ""
+}
+
+// skipNoReleasable counts and logs a from-commits repo with nothing to release.
+func (w *watcher) skipNoReleasable(repoKey string) rangeResult {
+	w.metrics.IncFilterSkipped(reasonNoReleasableCommits)
+	glog.V(2).Info(filterSkipMessage(repoKey, reasonNoReleasableCommits))
+	return rangeResult{reason: reasonNoReleasableCommits}
 }
 
 // runBackstop lets the tag backstop recover a missed webhook delivery for one
@@ -375,6 +446,9 @@ func (w *watcher) gatherRelease(ctx context.Context, repo Repo) (Release, string
 		UnreleasedBullets: summary.UnreleasedBullets,
 		AutoRelease:       maintainerCfg.Release.AutoRelease,
 		AllowFork:         maintainerCfg.Release.AllowFork,
+		FromCommits: maintainerCfg.Changelog == changelogFromCommits &&
+			!hasUnreleasedHeading(content),
+		ChangelogMissing: content == nil,
 	}, "", false
 }
 

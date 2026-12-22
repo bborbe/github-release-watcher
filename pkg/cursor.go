@@ -50,6 +50,11 @@ type RepoState struct {
 	// one per repo per cycle, which reads as a problem and means nothing.
 	// Omitted when empty, so an existing cursor file loads unchanged.
 	LastBuiltTag string `json:"last_built_tag,omitempty"`
+	// NoReleasableSHA is the head SHA whose commit range held nothing to
+	// release. While the head stays there the range is not read again. It is
+	// separate from LastSeenMasterSHA, which means "a task was published". A
+	// range that could not be read is never recorded, so it is retried.
+	NoReleasableSHA string `json:"no_releasable_sha,omitempty"`
 }
 
 // LoadCursor reads cursor state from path.

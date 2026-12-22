@@ -11,11 +11,16 @@ package filter
 // either a contributor will fill it in (next poll picks it up) or the section
 // should be removed. Emitting a task for it would create operator noise.
 //
+// A FromCommits release passes: it has no ## Unreleased section by design, and
+// the watcher judges it on its commit range instead. A repo that did NOT opt in
+// and has no such section still skips here, because the releaser cannot cut a
+// release for it.
+//
 // No knobs. The Release.UnreleasedBullets count is computed once by
 // ParseChangelog and passed through; this filter is a pure predicate.
 func NewEmptyUnreleasedFilter() TaskCreationFilter {
 	return TaskCreationFilterFunc(func(release Release) string {
-		if release.UnreleasedBullets == 0 {
+		if release.UnreleasedBullets == 0 && !release.FromCommits {
 			return "empty_unreleased"
 		}
 		return ""

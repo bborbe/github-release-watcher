@@ -86,6 +86,18 @@ type GitHubClient interface {
 	// healthy "nothing to recover" — a silent dead path rather than a failure.
 	ListTags(ctx context.Context, repo Repo) ([]string, error)
 
+	// ListAllTags returns every tag name of the repo, across all pages. The
+	// highest version is not guaranteed to be on the first page, so the
+	// commit-range trigger cannot use ListTags. A repo that is not visible (404)
+	// is an error here, not an empty list.
+	ListAllTags(ctx context.Context, repo Repo) ([]string, error)
+
+	// CompareCommits returns the commits in base...head, oldest first, from one
+	// unpaginated request: GitHub caps that at 250 commits, which shows as
+	// TotalCommits > len(Commits). Returns ErrCommitRangeUnresolvable when
+	// GitHub answers 404 for the range.
+	CompareCommits(ctx context.Context, repo Repo, base, head string) (CommitRange, error)
+
 	// GetCommitEpoch returns the committer date, in Unix seconds, of the commit
 	// the given ref resolves to.
 	//
@@ -771,6 +783,64 @@ func (c *githubClient) ListTags(ctx context.Context, repo Repo) ([]string, error
 		names = append(names, tag.GetName())
 	}
 	return names, nil
+}
+
+// ListAllTags implements GitHubClient.
+func (c *githubClient) ListAllTags(ctx context.Context, repo Repo) ([]string, error) {
+	names := make([]string, 0, 100)
+	opts := &gogithub.ListOptions{PerPage: 100}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, errors.Wrap(ctx, ctx.Err(), "list all tags cancelled")
+		default:
+		}
+		tags, resp, err := c.client.Repositories.ListTags(ctx, repo.Owner, repo.Name, opts)
+		if err != nil {
+			return nil, c.wrapRateLimitErr(
+				ctx, err, "list all tags %s/%s page=%d", repo.Owner, repo.Name, opts.Page,
+			)
+		}
+		for _, tag := range tags {
+			names = append(names, tag.GetName())
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return names, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
+// CompareCommits implements GitHubClient.
+func (c *githubClient) CompareCommits(
+	ctx context.Context,
+	repo Repo,
+	base, head string,
+) (CommitRange, error) {
+	comparison, _, err := c.client.Repositories.CompareCommits(
+		ctx, repo.Owner, repo.Name, base, head, nil,
+	)
+	if err != nil {
+		if isNotFound(err) {
+			return CommitRange{}, ErrCommitRangeUnresolvable
+		}
+		return CommitRange{}, c.wrapRateLimitErr(
+			ctx, err, "compare commits %s/%s %s...%s", repo.Owner, repo.Name, base, head,
+		)
+	}
+	commits := make([]RangeCommit, 0, len(comparison.Commits))
+	for _, commit := range comparison.Commits {
+		commits = append(commits, RangeCommit{
+			SHA:     commit.GetSHA(),
+			Message: commit.GetCommit().GetMessage(),
+			Parents: len(commit.Parents),
+		})
+	}
+	return CommitRange{
+		BaseSHA:      comparison.GetBaseCommit().GetSHA(),
+		TotalCommits: comparison.GetTotalCommits(),
+		Commits:      commits,
+	}, nil
 }
 
 // GetCommitEpoch returns the committer date of the commit ref resolves to.
