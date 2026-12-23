@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## v0.17.1
 
+- fix: bound the `hack/build-cluster.sh` vendor-image rewrite to the `vendor` init container's own `image:` line (a non-golang vendor image no longer leaks the flag into later containers) and keep an `@sha256:` digest pin attached
 - fix: derive the build Job's `vendor` init container Go image from the `go.mod` `go` directive at the tag being built (`golang:<directive>`) in the release dispatcher and in `hack/build-cluster.sh` instead of trusting the template's literal pin, so a Go bump that moves `go.mod` no longer leaves the build job behind and fails the release build with `go.mod requires go`
 
 ## v0.17.0
