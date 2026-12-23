@@ -141,14 +141,17 @@ sed \
 	"${TEMPLATE}" >"${rendered}"
 
 # Derive the vendor init container's image from go.mod rather than trusting the
-# template's literal pin. Only a `vendor` init container whose image is a
-# `golang:` image is rewritten; any other template is left untouched.
+# template's literal pin. Only the image line of a `vendor` init container is
+# considered, and it is rewritten only when it is a `golang:` image; a digest
+# pin on that line is preserved (`golang:X.Y.Z@sha256:...` -> `golang:<go>@sha256:...`).
 if [ -n "${GO_VERSION}" ]; then
 	awk -v image="golang:${GO_VERSION}" '
 		/^[[:space:]]*-[[:space:]]*name:[[:space:]]*vendor[[:space:]]*$/ { in_vendor = 1; print; next }
-		in_vendor && /^[[:space:]]*image:[[:space:]]*golang:/ {
-			sub(/image:[[:space:]]*golang:[^[:space:]]+/, "image: " image)
+		in_vendor && /^[[:space:]]*image:/ {
 			in_vendor = 0
+			if ($0 ~ /^[[:space:]]*image:[[:space:]]*golang:/) {
+				sub(/image:[[:space:]]*golang:[^@[:space:]]+/, "image: " image)
+			}
 		}
 		{ print }
 	' "${rendered}" > "${rendered}.gover" || die "failed to derive the vendor image from go.mod"
