@@ -103,6 +103,19 @@ case "${SOURCE_DATE_EPOCH}" in
 *$'\n'*) die "SOURCE_DATE_EPOCH contains a newline, which is not allowed" ;;
 esac
 
+# The vendor init container's Go image is derived from the built ref's go.mod
+# `go` directive, so a Go bump that moves go.mod does not leave a stale
+# golang:<version> pin behind in hack/build-job.yaml. An absent directive
+# leaves the template's own image line untouched.
+GO_VERSION="$(git show "${REF}:go.mod" 2>/dev/null | awk '$1 == "go" { print $2; exit }' || true)"
+if [ -n "${GO_VERSION}" ]; then
+	grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$' <<< "${GO_VERSION}" ||
+		die "go.mod at ${REF} has an invalid go directive '${GO_VERSION}'"
+	case "${GO_VERSION}" in
+	*$'\n'*) die "GO_VERSION contains a newline, which is not allowed" ;;
+	esac
+fi
+
 IMAGE_SHORT="$(printf '%s' "${IMAGE}" | sed -e 's|.*/||' | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9.-]/-/g')"
 JOB_NAME="build-${IMAGE_SHORT}-$(printf '%s' "${TAG}" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9.-]/-/g')"
 JOB_NAME="${JOB_NAME:0:63}"
@@ -126,6 +139,21 @@ sed \
 	-e "s|__DOCKER_REGISTRY__|${DOCKER_REGISTRY}|g" \
 	-e "s|__NAMESPACE__|${NAMESPACE}|g" \
 	"${TEMPLATE}" >"${rendered}"
+
+# Derive the vendor init container's image from go.mod rather than trusting the
+# template's literal pin. Only a `vendor` init container whose image is a
+# `golang:` image is rewritten; any other template is left untouched.
+if [ -n "${GO_VERSION}" ]; then
+	awk -v image="golang:${GO_VERSION}" '
+		/^[[:space:]]*-[[:space:]]*name:[[:space:]]*vendor[[:space:]]*$/ { in_vendor = 1; print; next }
+		in_vendor && /^[[:space:]]*image:[[:space:]]*golang:/ {
+			sub(/image:[[:space:]]*golang:[^[:space:]]+/, "image: " image)
+			in_vendor = 0
+		}
+		{ print }
+	' "${rendered}" > "${rendered}.gover" || die "failed to derive the vendor image from go.mod"
+	mv "${rendered}.gover" "${rendered}"
+fi
 
 # The rendered manifest, not the environment, decides the namespace. A template
 # may hardcode `namespace:` instead of carrying the token, and polling the

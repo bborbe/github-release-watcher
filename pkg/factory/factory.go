@@ -174,6 +174,7 @@ func CreateBuildDispatcher(
 		Epochs:      pkg.NewBuildCommitEpochProvider(ghClient),
 		ActiveJobs:  pkg.NewBuildJobLister(clientset),
 		Metrics:     metrics,
+		Files:       pkg.NewBuildFileFetcher(ghClient),
 	})
 }
 
