@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.17.1
 
 - fix: derive the build Job's `vendor` init container Go image from the `go.mod` `go` directive at the tag being built (`golang:<directive>`) in the release dispatcher and in `hack/build-cluster.sh` instead of trusting the template's literal pin, so a Go bump that moves `go.mod` no longer leaves the build job behind and fails the release build with `go.mod requires go`
 
