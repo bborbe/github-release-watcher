@@ -43,6 +43,7 @@ var _ = Describe("Dispatcher", func() {
 		epochs     *mocks.BuildCommitEpochProvider
 		active     *mocks.BuildJobLister
 		metrics    *mocks.BuildMetrics
+		files      *mocks.BuildFileFetcher
 		dispatcher build.Dispatcher
 		req        build.Request
 	)
@@ -57,6 +58,7 @@ var _ = Describe("Dispatcher", func() {
 		epochs = new(mocks.BuildCommitEpochProvider)
 		active = new(mocks.BuildJobLister)
 		metrics = new(mocks.BuildMetrics)
+		files = new(mocks.BuildFileFetcher)
 		dispatcher = build.NewDispatcher(build.Deps{
 			Manifests:   manifests,
 			Jobs:        jobs,
@@ -66,6 +68,7 @@ var _ = Describe("Dispatcher", func() {
 			Epochs:      epochs,
 			ActiveJobs:  active,
 			Metrics:     metrics,
+			Files:       files,
 		})
 		req = build.Request{Repo: "bborbe/example", Tag: "v1.2.3"}
 
@@ -80,6 +83,7 @@ var _ = Describe("Dispatcher", func() {
 		creds.CredentialsReturns(build.Credentials{}, nil)
 		epochs.CommitEpochReturns(1767225600, nil)
 		active.ActiveByTagReturns(nil, nil)
+		files.GetFileContentReturns(nil, nil)
 		jobs.CreateReturns(nil)
 	})
 
@@ -110,6 +114,36 @@ var _ = Describe("Dispatcher", func() {
 		_, repo, tag := manifests.LoadBuildJobManifestArgsForCall(0)
 		Expect(repo).To(Equal("bborbe/example"))
 		Expect(tag).To(Equal("v1.2.3"))
+	})
+
+	It("derives the vendor init container image from go.mod at the tag", func() {
+		manifests.LoadBuildJobManifestReturns([]byte(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: build
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: vendor
+          image: golang:1.27.4
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+`), nil)
+		files.GetFileContentReturns([]byte("module example\n\ngo 1.27.5\n"), nil)
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		_, repo, path, ref := files.GetFileContentArgsForCall(0)
+		Expect(repo).To(Equal("bborbe/example"))
+		Expect(path).To(Equal("go.mod"))
+		Expect(ref).To(Equal("v1.2.3"))
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, job := jobs.CreateArgsForCall(0)
+		Expect(job.Spec.Template.Spec.InitContainers).To(HaveLen(1))
+		Expect(job.Spec.Template.Spec.InitContainers[0].Image).To(Equal("golang:1.27.5"))
 	})
 
 	It("skips a repo that did not opt into auto-build", func() {

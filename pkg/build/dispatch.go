@@ -184,6 +184,7 @@ type Deps struct {
 	Epochs        CommitEpochProvider
 	ActiveJobs    JobLister
 	Metrics       Metrics
+	Files         FileFetcher
 	MaxConcurrent int
 }
 
@@ -435,6 +436,10 @@ func (d *dispatcher) render(
 			ctx, err, "resolve commit epoch repo=%s ref=%s", req.Repo, req.Ref(),
 		)
 	}
+	vendorGoImage, err := d.vendorGoImage(ctx, req)
+	if err != nil {
+		return batchv1.Job{}, err
+	}
 	return RenderJob(ctx, raw, RenderParams{
 		JobName:         NewJobName(req.Repo, req.Tag),
 		RepoURL:         RepoURL(req.Repo),
@@ -449,7 +454,25 @@ func (d *dispatcher) render(
 		ServicePath:     req.ServicePath(),
 		ContextPath:     cfg.ContextPath,
 		DockerfilePath:  cfg.DockerfilePath,
+		VendorGoImage:   vendorGoImage,
 	})
+}
+
+// vendorGoImage derives the golang image the build Job's `vendor` init
+// container runs from the go.mod `go` directive at the tag being built. A repo
+// with no go.mod (or no directive in it) yields "", leaving the manifest's own
+// image line untouched; a missing Files dependency does the same.
+func (d *dispatcher) vendorGoImage(ctx context.Context, req Request) (string, error) {
+	if d.deps.Files == nil {
+		return "", nil
+	}
+	raw, err := d.deps.Files.GetFileContent(ctx, req.Repo, GoModPath, req.Tag)
+	if err != nil {
+		return "", errors.Wrapf(
+			ctx, err, "read %s repo=%s tag=%s", GoModPath, req.Repo, req.Tag,
+		)
+	}
+	return VendorGoImage(ParseGoVersion(raw)), nil
 }
 
 // admit applies the dedupe and the concurrency cap, both of which read the

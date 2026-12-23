@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- fix: derive the build Job's `vendor` init container Go image from the `go.mod` `go` directive at the tag being built (`golang:<directive>`) instead of trusting the template's literal pin, so a Go bump that moves `go.mod` no longer leaves the build job behind and fails the release build with `go.mod requires go`
+
 ## v0.17.0
 
 - feat: trigger a release from the commit range since the last tag for repos that set `changelog: from-commits` and have no `## Unreleased` heading. Such a repo was skipped as `empty_unreleased` on every poll, so it never released. A commit counts under the same rules `github-releaser-agent` uses; a range with none is skipped as `no_releasable_commits`, and a range that cannot be read logs an error naming the repo and reason and is retried on the next poll. All other repos behave as before and cost no extra API calls. Updates `github.com/bborbe/maintainer` to v0.56.0 for the `changelog` key

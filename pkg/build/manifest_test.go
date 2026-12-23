@@ -343,3 +343,65 @@ var _ = Describe("JobImage", func() {
 		Expect(build.JobImage(batchv1.Job{})).To(BeEmpty())
 	})
 })
+
+var _ = Describe("ParseGoVersion", func() {
+	It("reads the go directive", func() {
+		Expect(build.ParseGoVersion([]byte("module example\n\ngo 1.27.5\n\nrequire (\n)\n"))).
+			To(Equal("1.27.5"))
+	})
+
+	It("ignores a toolchain line", func() {
+		Expect(build.ParseGoVersion([]byte("module example\n\ngo 1.27.5\ntoolchain go1.27.6\n"))).
+			To(Equal("1.27.5"))
+	})
+
+	It("returns empty when the file has no go directive", func() {
+		Expect(build.ParseGoVersion([]byte("module example\n"))).To(BeEmpty())
+	})
+
+	It("derives the golang image from the directive", func() {
+		Expect(build.VendorGoImage("1.27.5")).To(Equal("golang:1.27.5"))
+		Expect(build.VendorGoImage("")).To(BeEmpty())
+	})
+})
+
+var _ = Describe("RenderJob vendor image", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	const vendorManifest = `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: clone
+          image: alpine/git:v2.54.0
+        - name: vendor
+          image: golang:1.27.4
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+`
+
+	It("overrides the vendor init container image with the go.mod-derived image", func() {
+		p := renderParams()
+		p.VendorGoImage = "golang:1.27.5"
+		job, err := build.RenderJob(ctx, []byte(vendorManifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.InitContainers).To(HaveLen(2))
+		Expect(job.Spec.Template.Spec.InitContainers[0].Image).To(Equal("alpine/git:v2.54.0"))
+		Expect(job.Spec.Template.Spec.InitContainers[1].Image).To(Equal("golang:1.27.5"))
+	})
+
+	It("leaves the vendor image untouched when no go version is derived", func() {
+		job, err := build.RenderJob(ctx, []byte(vendorManifest), renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.InitContainers[1].Image).To(Equal("golang:1.27.4"))
+	})
+})

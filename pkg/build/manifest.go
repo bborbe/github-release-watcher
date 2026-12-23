@@ -23,8 +23,36 @@ import (
 // this package renders and applies it, it does not define it.
 const BuildJobManifestPath = "hack/build-job.yaml"
 
+// GoModPath is the repo-relative path of the module file whose `go` directive
+// the vendor init container's Go image is derived from.
+const GoModPath = "go.mod"
+
 // DefaultBuildNamespace is used when the rendered manifest names no namespace.
 const DefaultBuildNamespace = "build"
+
+// goDirectivePattern matches the go.mod `go` directive line, e.g. `go 1.27.5`.
+// Anchored to the line start so a `toolchain` line or a comment cannot match.
+var goDirectivePattern = regexp.MustCompile(`(?m)^go[ \t]+(\d+\.\d+(?:\.\d+)?)[ \t]*$`)
+
+// ParseGoVersion returns the version named by a go.mod `go` directive (e.g.
+// "1.27.5" from `go 1.27.5`). An empty slice or a file without a directive
+// returns "", leaving the manifest's own vendor image untouched.
+func ParseGoVersion(raw []byte) string {
+	match := goDirectivePattern.FindSubmatch(raw)
+	if len(match) < 2 {
+		return ""
+	}
+	return string(match[1])
+}
+
+// VendorGoImage returns the golang image reference for a go.mod `go` directive
+// value, e.g. "golang:1.27.5". An empty version yields "" (no override).
+func VendorGoImage(goVersion string) string {
+	if goVersion == "" {
+		return ""
+	}
+	return "golang:" + goVersion
+}
 
 // The canonical template dialect.
 //
@@ -195,6 +223,10 @@ type RenderParams struct {
 	// NodeSelector is a hostname to pin the build to. Empty removes the
 	// nodeSelector line entirely — see TokenNodeSelector.
 	NodeSelector string
+	// VendorGoImage is the golang image the manifest's `vendor` init container
+	// runs, derived from the built ref's go.mod `go` directive (e.g.
+	// "golang:1.27.5"). Empty leaves the manifest's own image line untouched.
+	VendorGoImage string
 }
 
 // RenderJob substitutes the canonical tokens into a raw build-job manifest and
@@ -231,6 +263,17 @@ func RenderJob(ctx context.Context, raw []byte, p RenderParams) (batchv1.Job, er
 		return job, errors.Wrapf(
 			ctx, err, "parse build job manifest service=%s tag=%s", p.ServicePath, p.Tag,
 		)
+	}
+
+	// The vendor init container's image is derived from go.mod, not the
+	// template's literal pin, so a Go bump that moves go.mod does not leave the
+	// build job behind.
+	if p.VendorGoImage != "" {
+		for i := range job.Spec.Template.Spec.InitContainers {
+			if job.Spec.Template.Spec.InitContainers[i].Name == "vendor" {
+				job.Spec.Template.Spec.InitContainers[i].Image = p.VendorGoImage
+			}
+		}
 	}
 
 	if job.Namespace == "" {
