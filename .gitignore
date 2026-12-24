@@ -6,3 +6,7 @@
 /github-release
 /vendor/
 /github-release-watcher
+/.dark-factory.lock
+/.dark-factory.log
+/prompts/log
+/specs/log
