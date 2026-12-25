@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat: resolve every declared `dockerBuild.destinations` class to its own image repository and push secret via `Config.Targets`, and default the push secret from the destination class (`dockerhub`/`ghcr` → `buildkit-push`, `internal` → `docker`) for single-destination configs while multi-destination configs leave the scalar secret empty and resolve each class default per target
+
 ## v0.17.1
 
 - fix: bound the `hack/build-cluster.sh` vendor-image rewrite to the `vendor` init container's own `image:` line (a non-golang vendor image no longer leaks the flag into later containers) and keep an `@sha256:` digest pin attached

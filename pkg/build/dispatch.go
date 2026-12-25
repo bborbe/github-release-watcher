@@ -342,10 +342,13 @@ func (d *dispatcher) prepare(
 	// Job's image reference and the pre-flight probe, and a mismatch between
 	// the two would either build an image nobody pulls or probe a registry that
 	// never has it.
-	imageRepo, err := cfg.ImageRepositoryFor(ctx, req.Repo)
+	targets, err := cfg.Targets(ctx, req.Repo)
 	if err != nil {
 		return d.skip(req, trigger, ReasonUnknownDestination), nil
 	}
+	// Per-destination dispatch ships later; this arm builds the primary
+	// destination's Job and probes the same resolved image and secret.
+	target := targets[0]
 
 	raw, err := d.deps.Manifests.LoadBuildJobManifest(ctx, req.Repo, req.Tag)
 	if err != nil {
@@ -356,7 +359,7 @@ func (d *dispatcher) prepare(
 		return d.skip(req, trigger, ReasonNoBuildManifest), nil
 	}
 
-	job, err := d.render(ctx, raw, req, cfg, imageRepo)
+	job, err := d.render(ctx, raw, req, cfg, target)
 	if err != nil {
 		if stderrors.Is(err, ErrUnrenderedToken) {
 			return d.skip(req, trigger, ReasonUnrenderedToken), nil
@@ -364,8 +367,8 @@ func (d *dispatcher) prepare(
 		return outcome{}, err
 	}
 
-	imageRef := ImageReference(imageRepo, req.Tag)
-	creds, err := d.credentials(ctx, cfg.PushSecret, imageRef)
+	imageRef := ImageReference(target.ImageRepository, req.Tag)
+	creds, err := d.credentials(ctx, target.PushSecret, imageRef)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -428,7 +431,7 @@ func (d *dispatcher) render(
 	raw []byte,
 	req Request,
 	cfg Config,
-	imageRepo string,
+	target ResolvedTarget,
 ) (batchv1.Job, error) {
 	epoch, err := d.deps.Epochs.CommitEpoch(ctx, req.Repo, req.Ref())
 	if err != nil {
@@ -446,9 +449,9 @@ func (d *dispatcher) render(
 		Ref:             req.Ref(),
 		Tag:             req.Tag,
 		Dockerfile:      cfg.Dockerfile,
-		Image:           imageRepo,
+		Image:           target.ImageRepository,
 		Push:            true,
-		PushSecret:      cfg.PushSecret,
+		PushSecret:      target.PushSecret,
 		DeadlineSeconds: cfg.DeadlineSeconds,
 		SourceDateEpoch: epoch,
 		ServicePath:     req.ServicePath(),

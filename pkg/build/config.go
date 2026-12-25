@@ -20,8 +20,9 @@ import (
 type Config struct {
 	// AutoBuild is the opt-in. Absent or false means this repo is not built.
 	AutoBuild bool
-	// Destinations names the registries the image is pushed to. The first is
-	// used as the image repository.
+	// Destinations names the registries the image is pushed to. Every declared
+	// destination is resolved by Targets; the first is only the primary for
+	// legacy ImageRepositoryFor.
 	Destinations []string
 	// PushSecret names the dockerconfigjson Secret mounted at /docker-config.
 	PushSecret string
@@ -126,6 +127,53 @@ func (c Config) Validate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ResolvedTarget is one declared destination resolved to the image repository
+// and push secret the dispatcher uses for that destination's Job and pre-flight.
+type ResolvedTarget struct {
+	// Destination is the declared destination class.
+	Destination Destination
+	// ImageRepository is the registry-host-qualified image repository, without tag.
+	ImageRepository string
+	// PushSecret is the dockerconfigjson Secret name mounted at /docker-config.
+	PushSecret string
+}
+
+// Targets resolves every declared destination to its image repository and push
+// secret. A multi-destination config with no scalar PushSecret uses each class's
+// default; a single-destination config uses its configured PushSecret (which
+// ParseBuildConfig has already defaulted from the class, or left empty for a
+// caller that deliberately probes anonymously).
+func (c Config) Targets(ctx context.Context, repo string) ([]ResolvedTarget, error) {
+	if len(c.Destinations) == 0 {
+		return nil, errors.Wrapf(ctx, ErrBuildNotConfigured, "dockerBuild.destinations is empty")
+	}
+	targets := make([]ResolvedTarget, 0, len(c.Destinations))
+	for _, raw := range c.Destinations {
+		dest := Destination(raw)
+		imageRepo, err := ImageRepository(ctx, dest, repo)
+		if err != nil {
+			return nil, errors.Wrapf(
+				ctx, err, "resolve image destination=%s repo=%s", dest, repo,
+			)
+		}
+		secret := c.PushSecret
+		if secret == "" && len(c.Destinations) > 1 {
+			secret, err = DefaultPushSecretFor(ctx, dest)
+			if err != nil {
+				return nil, errors.Wrapf(
+					ctx, err, "resolve push secret destination=%s", dest,
+				)
+			}
+		}
+		targets = append(targets, ResolvedTarget{
+			Destination:     dest,
+			ImageRepository: imageRepo,
+			PushSecret:      secret,
+		})
+	}
+	return targets, nil
 }
 
 // ImageRepositoryFor resolves this config's primary destination (the first
