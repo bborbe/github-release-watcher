@@ -1,8 +1,10 @@
 ---
-status: prompted
+status: completed
 approved: "2026-12-25T01:46:04Z"
 generating: "2026-12-25T01:48:14Z"
 prompted: "2026-12-25T02:09:32Z"
+verifying: "2026-12-25T02:38:44Z"
+completed: "2026-12-25T03:45:49Z"
 branch: dark-factory/multi-destination-builds
 ---
 
