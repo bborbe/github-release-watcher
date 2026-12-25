@@ -42,6 +42,10 @@ type DockerBuildConfig struct {
 		ContextPath string `json:"contextPath"`
 		// DockerfilePath is the BuildKit dockerfile local.
 		DockerfilePath string `json:"dockerfilePath"`
+		// GitSecret names the generic Secret holding the GitHub App credential.
+		GitSecret string `json:"gitSecret"`
+		// MintImage is the mint image, pinned by digest.
+		MintImage string `json:"mintImage"`
 	} `json:"dockerBuild"`
 }
 
@@ -111,6 +115,8 @@ func ParseBuildConfig(ctx context.Context, raw []byte, repo string) (Config, err
 		ServicePath:     orDefault(b.ServicePath, repo),
 		ContextPath:     b.ContextPath,
 		DockerfilePath:  b.DockerfilePath,
+		GitSecret:       orDefault(b.GitSecret, DefaultGitSecret),
+		MintImage:       orDefault(b.MintImage, DefaultMintImage),
 	}, nil
 }
 

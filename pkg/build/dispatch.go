@@ -186,6 +186,12 @@ type Deps struct {
 	Metrics       Metrics
 	Files         FileFetcher
 	MaxConcurrent int
+	// GitAppID and GitAppInstallationID are the GitHub App identity the
+	// mint-token init container authenticates as, read from the watcher's own
+	// APP_ID / INSTALLATION_ID configuration. Zero leaves the matching template
+	// tokens unreplaced so a mint-template dispatch fails closed.
+	GitAppID             int64
+	GitAppInstallationID int64
 }
 
 // NewDispatcher wires the dispatch pipeline.
@@ -558,20 +564,24 @@ func (d *dispatcher) render(
 		return batchv1.Job{}, err
 	}
 	job, err := RenderJob(ctx, raw, RenderParams{
-		JobName:         NewJobName(req.Repo, req.Tag),
-		RepoURL:         RepoURL(req.Repo),
-		Ref:             req.Ref(),
-		Tag:             req.Tag,
-		Dockerfile:      cfg.Dockerfile,
-		Image:           target.ImageRepository,
-		Push:            true,
-		PushSecret:      target.PushSecret,
-		DeadlineSeconds: cfg.DeadlineSeconds,
-		SourceDateEpoch: epoch,
-		ServicePath:     req.ServicePath(),
-		ContextPath:     cfg.ContextPath,
-		DockerfilePath:  cfg.DockerfilePath,
-		VendorGoImage:   vendorGoImage,
+		JobName:              NewJobName(req.Repo, req.Tag),
+		RepoURL:              RepoURL(req.Repo),
+		Ref:                  req.Ref(),
+		Tag:                  req.Tag,
+		Dockerfile:           cfg.Dockerfile,
+		Image:                target.ImageRepository,
+		Push:                 true,
+		PushSecret:           target.PushSecret,
+		DeadlineSeconds:      cfg.DeadlineSeconds,
+		SourceDateEpoch:      epoch,
+		ServicePath:          req.ServicePath(),
+		ContextPath:          cfg.ContextPath,
+		DockerfilePath:       cfg.DockerfilePath,
+		VendorGoImage:        vendorGoImage,
+		GitSecret:            cfg.GitSecret,
+		MintImage:            cfg.MintImage,
+		GitAppID:             d.deps.GitAppID,
+		GitAppInstallationID: d.deps.GitAppInstallationID,
 	})
 	if err != nil {
 		return batchv1.Job{}, err

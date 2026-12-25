@@ -145,6 +145,20 @@ const (
 	// empty substitution — rendering "" into the flow map yields
 	// `{kubernetes.io/hostname: }`, which is not a node selector.
 	TokenNodeSelector = "__NODE_SELECTOR__"
+	// TokenGitSecret names the generic Secret holding the GitHub App credential
+	// (APP_ID, INSTALLATION_ID, PEM_KEY) a private repository's clone credential
+	// is minted from. Empty means DefaultGitSecret.
+	TokenGitSecret = "__GIT_SECRET__"
+	// TokenMintImage is the mint image that turns the App credential into an
+	// installation token, pinned by digest. Empty means DefaultMintImage.
+	TokenMintImage = "__MINT_IMAGE__"
+	// TokenGitAppID is the GitHub App id the mint container authenticates as.
+	// Left unreplaced when the dispatcher has no App id, so a manifest that
+	// needs it fails closed with ErrUnrenderedToken rather than rendering 0.
+	TokenGitAppID = "__GIT_APP_ID__"
+	// TokenGitAppInstallationID is the installation id of that App. Left
+	// unreplaced when the dispatcher has no installation id, like TokenGitAppID.
+	TokenGitAppInstallationID = "__GIT_APP_INSTALLATION_ID__"
 )
 
 // nodeSelectorLinePattern matches the whole line carrying the node-selector
@@ -163,6 +177,16 @@ const DefaultDockerfile = "Dockerfile"
 // in the fleet override it to the nuke mirror; a repo that needs that gets a
 // follow-up rather than a silent default.
 const DefaultDockerRegistry = "docker.io"
+
+// DefaultGitSecret mirrors the reference renderer's GIT_SECRET default
+// (`hack/build-cluster.sh`: `GIT_SECRET="${GIT_SECRET:-git-app}"`).
+const DefaultGitSecret = "git-app"
+
+// DefaultMintImage is the mint-token init container's image, pinned by digest.
+// The digest must resolve on the prod nuke registry: the template's previous
+// pin (sha256:cdda1554…) resolved on no registry, so every mint-template build
+// died at Init:ErrImagePull. Mirrors `hack/build-cluster.sh`'s MINT_IMAGE default.
+const DefaultMintImage = "docker.prod.nuke.benjamin-borbe.de:443/scripts-mint-iat@sha256:0478f9d8f996d35bd7ac24c2f0c765177ea0121849d676e52207defbf7e046d6"
 
 // ErrUnrenderedToken reports that a token survived substitution.
 //
@@ -227,6 +251,17 @@ type RenderParams struct {
 	// runs, derived from the built ref's go.mod `go` directive (e.g.
 	// "golang:1.27.5"). Empty leaves the manifest's own image line untouched.
 	VendorGoImage string
+	// GitSecret names the generic Secret holding the GitHub App credential.
+	// Empty means DefaultGitSecret.
+	GitSecret string
+	// MintImage is the mint image, pinned by digest. Empty means DefaultMintImage.
+	MintImage string
+	// GitAppID is the GitHub App id the mint container authenticates as. Zero
+	// leaves TokenGitAppID unreplaced so the dispatch fails closed.
+	GitAppID int64
+	// GitAppInstallationID is the installation id of that App. Zero leaves
+	// TokenGitAppInstallationID unreplaced so the dispatch fails closed.
+	GitAppInstallationID int64
 }
 
 // RenderJob substitutes the canonical tokens into a raw build-job manifest and
@@ -335,8 +370,16 @@ func (p RenderParams) replacements() []string {
 	if namespace == "" {
 		namespace = DefaultBuildNamespace
 	}
+	gitSecret := p.GitSecret
+	if gitSecret == "" {
+		gitSecret = DefaultGitSecret
+	}
+	mintImage := p.MintImage
+	if mintImage == "" {
+		mintImage = DefaultMintImage
+	}
 
-	return []string{
+	replacements := []string{
 		TokenJobName, p.JobName,
 		TokenRepoURL, p.RepoURL,
 		TokenRef, p.Ref,
@@ -353,7 +396,23 @@ func (p RenderParams) replacements() []string {
 		TokenDockerRegistry, dockerRegistry,
 		TokenNamespace, namespace,
 		TokenNodeSelector, p.NodeSelector,
+		TokenGitSecret, gitSecret,
+		TokenMintImage, mintImage,
 	}
+	// The App ids are only substituted when the dispatcher actually knows
+	// them: rendering 0 into a mint-token command would fail inside the pod,
+	// where it reads as a build bug. Leaving the token unreplaced makes the
+	// dispatch fail closed with ErrUnrenderedToken instead.
+	if p.GitAppID > 0 {
+		replacements = append(replacements, TokenGitAppID, strconv.FormatInt(p.GitAppID, 10))
+	}
+	if p.GitAppInstallationID > 0 {
+		replacements = append(
+			replacements,
+			TokenGitAppInstallationID, strconv.FormatInt(p.GitAppInstallationID, 10),
+		)
+	}
+	return replacements
 }
 
 // contextRoot maps a service path onto the BuildKit context local. A

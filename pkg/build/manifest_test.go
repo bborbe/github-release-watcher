@@ -18,17 +18,19 @@ import (
 // field under test so a failure names one omission rather than several.
 func renderParams() build.RenderParams {
 	return build.RenderParams{
-		JobName:         "build-example-v1-2-3-20260101-000000-abcd",
-		RepoURL:         "https://github.com/bborbe/example.git",
-		Ref:             "refs/tags/v1.2.3",
-		Tag:             "v1.2.3",
-		Dockerfile:      "Dockerfile",
-		Image:           "docker.io/bborbe/example",
-		Push:            true,
-		PushSecret:      "registry-secret",
-		DeadlineSeconds: 900,
-		SourceDateEpoch: 1767225600,
-		ServicePath:     "bborbe/example",
+		JobName:              "build-example-v1-2-3-20260101-000000-abcd",
+		RepoURL:              "https://github.com/bborbe/example.git",
+		Ref:                  "refs/tags/v1.2.3",
+		Tag:                  "v1.2.3",
+		Dockerfile:           "Dockerfile",
+		Image:                "docker.io/bborbe/example",
+		Push:                 true,
+		PushSecret:           "registry-secret",
+		DeadlineSeconds:      900,
+		SourceDateEpoch:      1767225600,
+		ServicePath:          "bborbe/example",
+		GitAppID:             3798945,
+		GitAppInstallationID: 134414316,
 	}
 }
 
@@ -58,6 +60,10 @@ spec:
             - --secret=__PUSH_SECRET__
             - --context=__CONTEXT_PATH__
             - --dockerfile-path=__DOCKERFILE_PATH__
+            - --git-secret=__GIT_SECRET__
+            - --mint-image=__MINT_IMAGE__
+            - --app-id=__GIT_APP_ID__
+            - --installation-id=__GIT_APP_INSTALLATION_ID__
 `
 
 var _ = Describe("RenderJob", func() {
@@ -86,7 +92,39 @@ var _ = Describe("RenderJob", func() {
 			"--secret=registry-secret",
 			"--context=/src",
 			"--dockerfile-path=/src",
+			"--git-secret=git-app",
+			"--mint-image=" + build.DefaultMintImage,
+			"--app-id=3798945",
+			"--installation-id=134414316",
 		}))
+	})
+
+	It("substitutes the mint credential overrides from the render params", func() {
+		p := renderParams()
+		p.GitSecret = "git-app-other"
+		p.MintImage = "registry.example/mint@sha256:abc123"
+		p.GitAppID = 42
+		p.GitAppInstallationID = 99
+		job, err := build.RenderJob(ctx, []byte(tokenManifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Args).To(ContainElements(
+			"--git-secret=git-app-other",
+			"--mint-image=registry.example/mint@sha256:abc123",
+			"--app-id=42",
+			"--installation-id=99",
+		))
+	})
+
+	It("leaves the App id tokens unreplaced when the dispatcher has no App identity", func() {
+		// Rendering 0 into a mint-token command would fail inside the pod,
+		// where it reads as a build bug. Leaving the token unreplaced makes the
+		// dispatch fail closed with ErrUnrenderedToken instead.
+		p := renderParams()
+		p.GitAppID = 0
+		_, err := build.RenderJob(ctx, []byte(tokenManifest), p)
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, build.ErrUnrenderedToken)).To(BeTrue())
+		Expect(err.Error()).To(ContainSubstring("__GIT_APP_ID__"))
 	})
 
 	It("fails rather than creating a Job with a surviving token", func() {
@@ -300,6 +338,10 @@ var _ = Describe("token constants", func() {
 			build.TokenDockerRegistry,
 			build.TokenNamespace,
 			build.TokenNodeSelector,
+			build.TokenGitSecret,
+			build.TokenMintImage,
+			build.TokenGitAppID,
+			build.TokenGitAppInstallationID,
 		}
 		seen := make(map[string]struct{}, len(tokens))
 		for _, t := range tokens {

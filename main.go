@@ -147,6 +147,8 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		libk8s.NewJobDeployer(clientset),
 		clientset,
 		metrics,
+		a.AppID,
+		a.InstallationID,
 	)
 
 	w := factory.CreateWatcher(

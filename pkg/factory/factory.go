@@ -164,17 +164,21 @@ func CreateBuildDispatcher(
 	jobDeployer libk8s.JobDeployer,
 	clientset kubernetes.Interface,
 	metrics pkg.Metrics,
+	appID int64,
+	installationID int64,
 ) build.Dispatcher {
 	return build.NewDispatcher(build.Deps{
-		Manifests:   pkg.NewBuildManifestLoader(ghClient),
-		Jobs:        pkg.NewBuildJobCreator(jobDeployer),
-		Images:      build.NewRegistryImageChecker(nil),
-		Credentials: pkg.NewBuildCredentialReader(clientset),
-		Configs:     build.NewConfigProvider(pkg.NewBuildFileFetcher(ghClient)),
-		Epochs:      pkg.NewBuildCommitEpochProvider(ghClient),
-		ActiveJobs:  pkg.NewBuildJobLister(clientset),
-		Metrics:     metrics,
-		Files:       pkg.NewBuildFileFetcher(ghClient),
+		Manifests:            pkg.NewBuildManifestLoader(ghClient),
+		Jobs:                 pkg.NewBuildJobCreator(jobDeployer),
+		Images:               build.NewRegistryImageChecker(nil),
+		Credentials:          pkg.NewBuildCredentialReader(clientset),
+		Configs:              build.NewConfigProvider(pkg.NewBuildFileFetcher(ghClient)),
+		Epochs:               pkg.NewBuildCommitEpochProvider(ghClient),
+		ActiveJobs:           pkg.NewBuildJobLister(clientset),
+		Metrics:              metrics,
+		Files:                pkg.NewBuildFileFetcher(ghClient),
+		GitAppID:             appID,
+		GitAppInstallationID: installationID,
 	})
 }
 
