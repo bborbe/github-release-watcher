@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.19.0
 
 - feat: render the mint-token build design's four tokens (`__GIT_SECRET__`, `__MINT_IMAGE__`, `__GIT_APP_ID__`, `__GIT_APP_INSTALLATION_ID__`) with defaults and config (`dockerBuild.gitSecret`, `dockerBuild.mintImage`; the App ids come from the watcher's own `APP_ID`/`INSTALLATION_ID`), so a mint-template repo no longer skips with `reason=unrendered_token`; a missing App id leaves its token unreplaced and fails closed, and the default mint image is pinned to the resolvable `sha256:0478f9d8…` digest
 
