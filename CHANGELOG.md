@@ -5,9 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## v0.18.0
+## Unreleased
 
 - feat: render the mint-token build design's four tokens (`__GIT_SECRET__`, `__MINT_IMAGE__`, `__GIT_APP_ID__`, `__GIT_APP_INSTALLATION_ID__`) with defaults and config (`dockerBuild.gitSecret`, `dockerBuild.mintImage`; the App ids come from the watcher's own `APP_ID`/`INSTALLATION_ID`), so a mint-template repo no longer skips with `reason=unrendered_token`; a missing App id leaves its token unreplaced and fails closed, and the default mint image is pinned to the resolvable `sha256:0478f9d8…` digest
+
+## v0.18.0
+
 - feat: honour every declared `dockerBuild` destination in multi-destination builds — one Job per destination class with its own image repository, push secret, pre-flight probe and dedupe, so a repo declaring `[dockerhub, internal]` publishes to both from one release tag
 - feat: probe each build destination independently in the dispatcher so an already-published image skips only that destination and an unreachable registry fails closed for that destination while the others still build, reporting an aggregate `Result` that is handled only when every `DestinationOutcome` is settled
 - feat: label each build Job with its destination class via the `build.benjamin-borbe.de/destination` annotation, surface it through the active-job lister, and dispatch one Job per declared `dockerBuild.destinations` class with dedupe per destination (a pre-change Job without the annotation still matches any destination for its tag)
