@@ -206,6 +206,22 @@ type dispatcher struct {
 // registry pre-flight, dedupe, cap, create. The registry check sits *after*
 // rendering because the image reference it needs is only knowable once the tag
 // has been substituted into the repo's own Job spec.
+// DestinationOutcome is one destination's dispatch outcome.
+type DestinationOutcome struct {
+	// Destination is the destination class this outcome belongs to.
+	Destination Destination
+	// JobName is the created Job's name; empty when no Job was created.
+	JobName string
+	// Reason is the skip, defer or fault reason; empty when a Job was created
+	// or when a settled outcome carries no fault.
+	Reason Reason
+}
+
+// Settled reports whether this destination's build state is settled.
+func (o DestinationOutcome) Settled() bool {
+	return o.JobName != "" || o.Reason == ReasonImageExists || o.Reason == ReasonJobExists
+}
+
 // Result reports what a dispatch did.
 //
 // It exists because "no error" is not the same as "built": every skip is a nil
@@ -213,20 +229,36 @@ type dispatcher struct {
 // never produced an image. That is exactly how `agent-sentry-issue-analyzer`
 // lost six release tags (2026-12).
 type Result struct {
-	// JobName is the created (or already-running) Job's name; empty when no
-	// Job was involved.
+	// JobName is the first created Job's name; empty when no Job was created.
 	JobName string
-	// Reason is the skip or defer reason, empty when a Job was created.
+	// Reason is the first fault reason; empty when no destination faulted.
 	Reason Reason
+	// Outcomes is the per-destination outcome of an aggregate dispatch. Empty
+	// for a config-level skip that short-circuited before destinations were
+	// resolved.
+	Outcomes []DestinationOutcome
 }
 
 // Handled reports whether the tag's build state is settled, so a caller may
 // record it as done and stop retrying.
 //
+// An aggregate result is handled iff every DestinationOutcome is settled. A
+// config-level no_auto_build skip is handled regardless of destination count;
+// no_build_config and the other config faults keep their not-handled
+// classification.
+//
 // A fault reason is NOT handled: the tag should have built and did not, and the
 // next cycle must retry it. build_cap_reached is not handled either — it is a
 // queue, and the tag is still owed a build.
 func (r Result) Handled() bool {
+	if len(r.Outcomes) > 0 {
+		for _, o := range r.Outcomes {
+			if !o.Settled() {
+				return false
+			}
+		}
+		return true
+	}
 	if r.JobName != "" {
 		return true
 	}
@@ -235,6 +267,24 @@ func (r Result) Handled() bool {
 		return true
 	}
 	return false
+}
+
+// aggregateResult folds per-destination outcomes into the dispatch Result:
+// the first created Job's name and the first fault reason.
+func aggregateResult(outcomes []DestinationOutcome) Result {
+	result := Result{Outcomes: outcomes}
+	for _, o := range outcomes {
+		if result.JobName == "" && o.JobName != "" {
+			result.JobName = o.JobName
+		}
+	}
+	for _, o := range outcomes {
+		if o.Reason != "" && !o.Settled() {
+			result.Reason = o.Reason
+			break
+		}
+	}
+	return result
 }
 
 // Reason is the outcome of a dispatch that created no Job. Every value is a
@@ -278,19 +328,6 @@ var AvailableReasons = []Reason{
 	ReasonBuildCapReached,
 }
 
-// outcome is the internal step result, threaded from the gates to Dispatch so
-// the skip reason survives instead of being swallowed by a bool.
-type outcome struct {
-	job      batchv1.Job
-	imageRef string
-	reason   Reason
-	proceed  bool
-}
-
-func (o outcome) Result() Result {
-	return Result{JobName: o.job.Name, Reason: o.reason}
-}
-
 func (d *dispatcher) Dispatch(ctx context.Context, req Request, trigger Trigger) error {
 	_, err := d.DispatchAndReport(ctx, req, trigger)
 	return err
@@ -304,30 +341,21 @@ func (d *dispatcher) DispatchAndReport(
 	if err := req.Validate(ctx); err != nil {
 		return Result{}, err
 	}
-	out, err := d.prepare(ctx, req, trigger)
-	if err != nil {
-		return Result{}, err
-	}
-	if !out.proceed {
-		return out.Result(), nil
-	}
-	if err := d.create(ctx, req, out.job, out.imageRef, trigger); err != nil {
-		return Result{}, err
-	}
-	return Result{JobName: out.job.Name}, nil
+	return d.prepare(ctx, req, trigger)
 }
 
-// prepare runs the gates that decide whether a build should happen at all. It
-// returns proceed=false when a gate legitimately says "build nothing" — that
-// is a successful cycle, not an error.
+// prepare runs the gates that decide whether a build should happen at all and
+// dispatches each resolved destination. Config-level gates return a Result
+// with no Outcomes; otherwise every destination is probed, admitted and
+// created independently so one destination's fault does not block the others.
 func (d *dispatcher) prepare(
 	ctx context.Context,
 	req Request,
 	trigger Trigger,
-) (outcome, error) {
+) (Result, error) {
 	cfg, err := d.deps.Configs.Config(ctx, req.Repo)
 	if err != nil {
-		return outcome{},
+		return Result{},
 			errors.Wrapf(ctx, err, "resolve build config repo=%s", req.Repo)
 	}
 	if !cfg.AutoBuild {
@@ -342,32 +370,116 @@ func (d *dispatcher) prepare(
 	// Job's image reference and the pre-flight probe, and a mismatch between
 	// the two would either build an image nobody pulls or probe a registry that
 	// never has it.
-	imageRepo, err := cfg.ImageRepositoryFor(ctx, req.Repo)
+	targets, err := cfg.Targets(ctx, req.Repo)
 	if err != nil {
-		return d.skip(req, trigger, ReasonUnknownDestination), nil
+		if stderrors.Is(err, ErrUnknownDestination) {
+			return d.skip(req, trigger, ReasonUnknownDestination), nil
+		}
+		if stderrors.Is(err, ErrBuildNotConfigured) {
+			return d.skip(req, trigger, ReasonNoBuildConfig), nil
+		}
+		return Result{}, errors.Wrapf(ctx, err, "resolve build targets repo=%s", req.Repo)
 	}
 
 	raw, err := d.deps.Manifests.LoadBuildJobManifest(ctx, req.Repo, req.Tag)
 	if err != nil {
-		return outcome{},
+		return Result{},
 			errors.Wrapf(ctx, err, "load build job manifest repo=%s tag=%s", req.Repo, req.Tag)
 	}
 	if len(raw) == 0 {
 		return d.skip(req, trigger, ReasonNoBuildManifest), nil
 	}
 
-	job, err := d.render(ctx, raw, req, cfg, imageRepo)
+	active, err := d.deps.ActiveJobs.ActiveByTag(ctx, req.Tag)
+	if err != nil {
+		return Result{},
+			errors.Wrapf(ctx, err, "list active build jobs tag=%s", req.Tag)
+	}
+	activeCount := len(active)
+	outcomes := make([]DestinationOutcome, 0, len(targets))
+	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return Result{},
+				errors.Wrapf(ctx, err, "dispatch build repo=%s tag=%s", req.Repo, req.Tag)
+		}
+		out, err := d.dispatchTarget(
+			ctx, req, trigger, cfg, raw, target, active, &activeCount,
+		)
+		if err != nil {
+			return Result{}, err
+		}
+		outcomes = append(outcomes, out)
+	}
+	return aggregateResult(outcomes), nil
+}
+
+// dispatchTarget renders, probes, admits and creates one destination's build.
+// A skip, deferral or fault is recorded as that destination's outcome; only
+// render, credential and create errors abort the whole dispatch.
+func (d *dispatcher) dispatchTarget(
+	ctx context.Context,
+	req Request,
+	trigger Trigger,
+	cfg Config,
+	raw []byte,
+	target ResolvedTarget,
+	active []ActiveJob,
+	activeCount *int,
+) (DestinationOutcome, error) {
+	job, err := d.render(ctx, raw, req, cfg, target)
 	if err != nil {
 		if stderrors.Is(err, ErrUnrenderedToken) {
-			return d.skip(req, trigger, ReasonUnrenderedToken), nil
+			d.recordSkip(req, trigger, ReasonUnrenderedToken)
+			return DestinationOutcome{
+				Destination: target.Destination,
+				Reason:      ReasonUnrenderedToken,
+			}, nil
 		}
-		return outcome{}, err
+		return DestinationOutcome{}, err
 	}
-
-	imageRef := ImageReference(imageRepo, req.Tag)
-	creds, err := d.credentials(ctx, cfg.PushSecret, imageRef)
+	imageRef := ImageReference(target.ImageRepository, req.Tag)
+	out, proceed, err := d.preflight(ctx, req, trigger, target, imageRef)
 	if err != nil {
-		return outcome{}, err
+		return DestinationOutcome{}, err
+	}
+	if !proceed {
+		return out, nil
+	}
+	out, proceed = d.admit(req, trigger, target, job, imageRef, active, *activeCount)
+	if !proceed {
+		return out, nil
+	}
+	created, err := d.create(ctx, req, job, imageRef, trigger)
+	if err != nil {
+		return DestinationOutcome{}, err
+	}
+	if !created {
+		return DestinationOutcome{
+			Destination: target.Destination,
+			Reason:      ReasonJobExists,
+		}, nil
+	}
+	*activeCount++
+	return DestinationOutcome{
+		Destination: target.Destination,
+		JobName:     job.Name,
+	}, nil
+}
+
+// preflight probes the registry for one destination. It returns proceed=false
+// with the destination's outcome when the probe decides no build should
+// proceed, and a credential-lookup error aborts the dispatch rather than
+// probing anonymously.
+func (d *dispatcher) preflight(
+	ctx context.Context,
+	req Request,
+	trigger Trigger,
+	target ResolvedTarget,
+	imageRef string,
+) (DestinationOutcome, bool, error) {
+	creds, err := d.credentials(ctx, target.PushSecret, imageRef)
+	if err != nil {
+		return DestinationOutcome{}, false, err
 	}
 	exists, err := d.deps.Images.Exists(ctx, imageRef, creds)
 	if err != nil {
@@ -384,7 +496,10 @@ func (d *dispatcher) prepare(
 			imageRef,
 			err,
 		)
-		return outcome{reason: ReasonRegistryUnreachable}, nil
+		return DestinationOutcome{
+			Destination: target.Destination,
+			Reason:      ReasonRegistryUnreachable,
+		}, false, nil
 	}
 	if exists {
 		d.deps.Metrics.IncFilterSkipped(string(ReasonImageExists))
@@ -392,10 +507,12 @@ func (d *dispatcher) prepare(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=image_exists image=%s",
 			req.Repo, req.Ref(), trigger, imageRef,
 		)
-		return outcome{reason: ReasonImageExists}, nil
+		return DestinationOutcome{
+			Destination: target.Destination,
+			Reason:      ReasonImageExists,
+		}, false, nil
 	}
-
-	return d.admit(ctx, req, trigger, job, imageRef)
+	return DestinationOutcome{}, true, nil
 }
 
 // credentials resolves the registry credentials the build will push with, so
@@ -428,7 +545,7 @@ func (d *dispatcher) render(
 	raw []byte,
 	req Request,
 	cfg Config,
-	imageRepo string,
+	target ResolvedTarget,
 ) (batchv1.Job, error) {
 	epoch, err := d.deps.Epochs.CommitEpoch(ctx, req.Repo, req.Ref())
 	if err != nil {
@@ -440,15 +557,15 @@ func (d *dispatcher) render(
 	if err != nil {
 		return batchv1.Job{}, err
 	}
-	return RenderJob(ctx, raw, RenderParams{
+	job, err := RenderJob(ctx, raw, RenderParams{
 		JobName:         NewJobName(req.Repo, req.Tag),
 		RepoURL:         RepoURL(req.Repo),
 		Ref:             req.Ref(),
 		Tag:             req.Tag,
 		Dockerfile:      cfg.Dockerfile,
-		Image:           imageRepo,
+		Image:           target.ImageRepository,
 		Push:            true,
-		PushSecret:      cfg.PushSecret,
+		PushSecret:      target.PushSecret,
 		DeadlineSeconds: cfg.DeadlineSeconds,
 		SourceDateEpoch: epoch,
 		ServicePath:     req.ServicePath(),
@@ -456,6 +573,14 @@ func (d *dispatcher) render(
 		DockerfilePath:  cfg.DockerfilePath,
 		VendorGoImage:   vendorGoImage,
 	})
+	if err != nil {
+		return batchv1.Job{}, err
+	}
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[DestinationAnnotation] = string(target.Destination)
+	return job, nil
 }
 
 // vendorGoImage derives the golang image the build Job's `vendor` init
@@ -476,21 +601,25 @@ func (d *dispatcher) vendorGoImage(ctx context.Context, req Request) (string, er
 }
 
 // admit applies the dedupe and the concurrency cap, both of which read the
-// cluster rather than the manifest.
+// cluster rather than the manifest. It returns proceed=false with the
+// destination's settled or deferred outcome when no Job should be created.
 func (d *dispatcher) admit(
-	ctx context.Context,
 	req Request,
 	trigger Trigger,
+	target ResolvedTarget,
 	job batchv1.Job,
 	imageRef string,
-) (outcome, error) {
-	active, err := d.deps.ActiveJobs.ActiveByTag(ctx, req.Tag)
-	if err != nil {
-		return outcome{},
-			errors.Wrapf(ctx, err, "list active build jobs tag=%s", req.Tag)
-	}
+	active []ActiveJob,
+	activeCount int,
+) (DestinationOutcome, bool) {
 	for _, a := range active {
 		if a.Service != req.ServicePath() {
+			continue
+		}
+		// A pre-change Job has no destination annotation and matches any
+		// destination for that tag; a Job annotated for a different destination
+		// does not suppress this one.
+		if a.Destination != "" && a.Destination != target.Destination {
 			continue
 		}
 		d.deps.Metrics.IncBuildDispatched("exists")
@@ -498,52 +627,65 @@ func (d *dispatcher) admit(
 			"github-release-watcher build dispatched repo=%s ref=%s trigger=%s image=%s job=%s namespace=%s result=job-exists",
 			req.Repo, req.Ref(), trigger, imageRef, a.Name, job.Namespace,
 		)
-		return outcome{reason: ReasonJobExists}, nil
+		return DestinationOutcome{
+			Destination: target.Destination,
+			Reason:      ReasonJobExists,
+		}, false
 	}
-	if len(active) >= d.deps.MaxConcurrent {
+	if activeCount >= d.deps.MaxConcurrent {
 		// A queue, not a failure: the tag is not going away, so the next poll
 		// cycle retries. Recorded distinctly so an operator can tell a busy
 		// cluster from a broken dispatcher.
 		d.deps.Metrics.IncBuildDispatched("deferred")
 		glog.V(2).Infof(
 			"github-release-watcher build deferred repo=%s ref=%s trigger=%s reason=build_cap_reached active=%d cap=%d",
-			req.Repo, req.Ref(), trigger, len(active), d.deps.MaxConcurrent,
+			req.Repo, req.Ref(), trigger, activeCount, d.deps.MaxConcurrent,
 		)
-		return outcome{reason: ReasonBuildCapReached}, nil
+		return DestinationOutcome{
+			Destination: target.Destination,
+			Reason:      ReasonBuildCapReached,
+		}, false
 	}
-	return outcome{job: job, imageRef: imageRef, proceed: true}, nil
+	return DestinationOutcome{}, true
 }
 
-// skip records a legitimate "build nothing" outcome. It is NOT "handled" — the
-// caller decides that from the reason (see Result.Handled).
-func (d *dispatcher) skip(
-	req Request,
-	trigger Trigger,
-	reason Reason,
-) outcome {
+// recordSkip records a legitimate "build nothing" outcome. It is NOT
+// "handled" — the caller decides that from the reason (see Result.Handled).
+func (d *dispatcher) recordSkip(req Request, trigger Trigger, reason Reason) {
 	d.deps.Metrics.IncBuildDispatched("skipped")
 	glog.V(2).Infof(
 		"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=%s",
 		req.Repo, req.Ref(), trigger, reason,
 	)
-	return outcome{reason: reason}
 }
 
-// create applies the rendered Job.
+// skip records a config-level "build nothing" outcome and returns it as a
+// Result with no per-destination Outcomes.
+func (d *dispatcher) skip(
+	req Request,
+	trigger Trigger,
+	reason Reason,
+) Result {
+	d.recordSkip(req, trigger, reason)
+	return Result{Reason: reason}
+}
+
+// create applies the rendered Job. It reports whether a new Job was created; a
+// name collision with an existing Job is a successful no-op.
 func (d *dispatcher) create(
 	ctx context.Context,
 	req Request,
 	job batchv1.Job,
 	imageRef string,
 	trigger Trigger,
-) error {
+) (bool, error) {
 	if err := d.deps.Jobs.Create(ctx, job); err != nil {
 		if stderrors.Is(err, ErrJobAlreadyExists) {
 			d.deps.Metrics.IncBuildDispatched("exists")
-			return nil
+			return false, nil
 		}
 		d.deps.Metrics.IncBuildDispatched("error")
-		return errors.Wrapf(
+		return false, errors.Wrapf(
 			ctx, err, "create build job repo=%s tag=%s job=%s", req.Repo, req.Tag, job.Name,
 		)
 	}
@@ -553,7 +695,7 @@ func (d *dispatcher) create(
 		"github-release-watcher build dispatched repo=%s ref=%s trigger=%s image=%s job=%s namespace=%s",
 		req.Repo, req.Ref(), trigger, imageRef, job.Name, job.Namespace,
 	)
-	return nil
+	return true, nil
 }
 
 // ImageReference joins an image repository and a tag.

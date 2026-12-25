@@ -10,9 +10,15 @@ import (
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/mocks"
+	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
+	validation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // buildJobManifest is a minimal in-repo build recipe in the canonical dialect.
@@ -31,6 +37,67 @@ spec:
           image: __IMAGE__:__TAG__
       restartPolicy: Never
 `
+
+// runMultiDestinationDispatch wires fresh fakes and dispatches one request, so
+// each aggregate-contract clause starts from a clean counter state.
+func runMultiDestinationDispatch(
+	ctx context.Context,
+	cfg build.Config,
+	activeJobs []build.ActiveJob,
+	exists func(context.Context, string, build.Credentials) (bool, error),
+) (build.Result, *mocks.BuildJobCreator, *mocks.BuildMetrics, error) {
+	configs := new(mocks.BuildConfigProvider)
+	manifests := new(mocks.BuildManifestLoader)
+	images := new(mocks.BuildImageChecker)
+	creds := new(mocks.BuildCredentialReader)
+	jobs := new(mocks.BuildJobCreator)
+	epochs := new(mocks.BuildCommitEpochProvider)
+	active := new(mocks.BuildJobLister)
+	metrics := new(mocks.BuildMetrics)
+	files := new(mocks.BuildFileFetcher)
+	configs.ConfigReturns(cfg, nil)
+	manifests.LoadBuildJobManifestReturns([]byte(buildJobManifest), nil)
+	if exists != nil {
+		images.ExistsCalls(exists)
+	} else {
+		images.ExistsReturns(false, nil)
+	}
+	creds.CredentialsReturns(build.Credentials{}, nil)
+	epochs.CommitEpochReturns(1767225600, nil)
+	active.ActiveByTagReturns(activeJobs, nil)
+	files.GetFileContentReturns(nil, nil)
+	jobs.CreateReturns(nil)
+	dispatcher := build.NewDispatcher(build.Deps{
+		Manifests:   manifests,
+		Jobs:        jobs,
+		Images:      images,
+		Credentials: creds,
+		Configs:     configs,
+		Epochs:      epochs,
+		ActiveJobs:  active,
+		Metrics:     metrics,
+		Files:       files,
+	})
+	result, err := dispatcher.DispatchAndReport(
+		ctx, build.Request{Repo: "bborbe/example", Tag: "v1.2.3"}, build.TriggerWebhook,
+	)
+	return result, jobs, metrics, err
+}
+
+// expectConfigSkip asserts a config-level gate short-circuits before any
+// destination resolves or any Job is created.
+func expectConfigSkip(
+	ctx context.Context,
+	cfg build.Config,
+	handled bool,
+	reason build.Reason,
+) {
+	result, jobs, _, err := runMultiDestinationDispatch(ctx, cfg, nil, nil)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Handled()).To(Equal(handled))
+	Expect(result.Reason).To(Equal(reason))
+	Expect(jobs.CreateCallCount()).To(Equal(0))
+}
 
 var _ = Describe("Dispatcher", func() {
 	var (
@@ -377,6 +444,259 @@ spec:
 		Expect(err.Error()).To(ContainSubstring("not a valid Kubernetes label value"))
 		Expect(jobs.CreateCallCount()).To(Equal(0))
 	})
+
+	It("creates one build job per declared destination", func() {
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(2))
+		byDest := map[string]batchv1.Job{}
+		for i := 0; i < jobs.CreateCallCount(); i++ {
+			_, job := jobs.CreateArgsForCall(i)
+			dest, ok := job.Annotations[build.DestinationAnnotation]
+			Expect(ok).To(BeTrue())
+			byDest[dest] = job
+		}
+		Expect(byDest).To(HaveLen(2))
+		dockerhub := byDest["dockerhub"]
+		internal := byDest["internal"]
+		Expect(build.JobImage(dockerhub)).To(Equal("docker.io/bborbe/example:v1.2.3"))
+		Expect(build.JobImage(internal)).To(Equal(
+			"docker.prod.nuke.benjamin-borbe.de:443/bborbe/example:v1.2.3"))
+		Expect(dockerhub.Annotations[build.DestinationAnnotation]).To(Equal("dockerhub"))
+		Expect(internal.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+		Expect(dockerhub.Name).To(HavePrefix("build-example-v1-2-3-"))
+		Expect(internal.Name).To(HavePrefix("build-example-v1-2-3-"))
+		Expect(dockerhub.Name).NotTo(Equal(internal.Name))
+	})
+
+	It("dedupes per destination", func() {
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-existing",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+				Annotations: map[string]string{
+					"build.benjamin-borbe.de/service": "bborbe/example",
+					build.DestinationAnnotation:       "dockerhub",
+				},
+			},
+		}
+		clientset := fake.NewSimpleClientset(job)
+		dispatcher = build.NewDispatcher(build.Deps{
+			Manifests:   manifests,
+			Jobs:        jobs,
+			Images:      images,
+			Credentials: creds,
+			Configs:     configs,
+			Epochs:      epochs,
+			ActiveJobs:  pkg.NewBuildJobLister(clientset),
+			Metrics:     metrics,
+			Files:       files,
+		})
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, created := jobs.CreateArgsForCall(0)
+		Expect(created.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+	})
+
+	It("treats a pre-change job as matching any destination", func() {
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-preexisting",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+				Annotations: map[string]string{
+					"build.benjamin-borbe.de/service": "bborbe/example",
+				},
+			},
+		}
+		clientset := fake.NewSimpleClientset(job)
+		dispatcher = build.NewDispatcher(build.Deps{
+			Manifests:   manifests,
+			Jobs:        jobs,
+			Images:      images,
+			Credentials: creds,
+			Configs:     configs,
+			Epochs:      epochs,
+			ActiveJobs:  pkg.NewBuildJobLister(clientset),
+			Metrics:     metrics,
+			Files:       files,
+		})
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		result, err := dispatcher.DispatchAndReport(ctx, req, build.TriggerWebhook)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(jobs.CreateCallCount()).To(Equal(0))
+		Expect(result.Handled()).To(BeTrue())
+	})
+
+	It("builds only the destinations whose image is absent", func() {
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsCalls(func(_ context.Context, ref string, _ build.Credentials) (bool, error) {
+			return ref == "docker.io/bborbe/example:v1.2.3", nil
+		})
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, job := jobs.CreateArgsForCall(0)
+		Expect(job.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+		Expect(build.JobImage(job)).To(Equal(
+			"docker.prod.nuke.benjamin-borbe.de:443/bborbe/example:v1.2.3"))
+	})
+
+	It("fails closed per destination", func() {
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsCalls(func(_ context.Context, ref string, _ build.Credentials) (bool, error) {
+			if ref == "docker.io/bborbe/example:v1.2.3" {
+				return false, errors.Errorf(ctx, "dial tcp: connection refused")
+			}
+			return false, nil
+		})
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, job := jobs.CreateArgsForCall(0)
+		Expect(job.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+		Expect(metrics.IncFilterSkippedCallCount()).To(Equal(1))
+		Expect(metrics.IncFilterSkippedArgsForCall(0)).To(Equal("registry_unreachable"))
+	})
+
+	It("requires every destination to be settled", func() {
+		twoDest := build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}
+		expectConfigSkip(ctx, build.Config{
+			AutoBuild:    false,
+			Destinations: []string{"dockerhub", "internal"},
+		}, true, build.ReasonNoAutoBuild)
+		expectConfigSkip(ctx, build.Config{
+			AutoBuild:    true,
+			Destinations: []string{"dockerhub", "dockerhub-typo"},
+		}, false, build.ReasonNoBuildConfig)
+
+		result, jobs, _, err := runMultiDestinationDispatch(ctx, twoDest, nil,
+			func(context.Context, string, build.Credentials) (bool, error) { return true, nil })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeTrue())
+		Expect(result.JobName).To(BeEmpty())
+		Expect(result.Reason).To(BeEmpty())
+		Expect(jobs.CreateCallCount()).To(Equal(0))
+
+		result, jobs, _, err = runMultiDestinationDispatch(ctx, twoDest, nil,
+			func(_ context.Context, ref string, _ build.Credentials) (bool, error) {
+				return ref == "docker.io/bborbe/example:v1.2.3", nil
+			})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeTrue())
+		Expect(result.Reason).To(BeEmpty())
+		_, job := jobs.CreateArgsForCall(0)
+		Expect(result.JobName).To(Equal(job.Name))
+
+		result, jobs, _, err = runMultiDestinationDispatch(ctx, twoDest, nil,
+			func(_ context.Context, ref string, _ build.Credentials) (bool, error) {
+				if ref == "docker.io/bborbe/example:v1.2.3" {
+					return false, errors.Errorf(ctx, "dial tcp: connection refused")
+				}
+				return false, nil
+			})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeFalse())
+		Expect(result.Reason).To(Equal(build.ReasonRegistryUnreachable))
+		_, job = jobs.CreateArgsForCall(0)
+		Expect(result.JobName).To(Equal(job.Name))
+
+		result, jobs, _, err = runMultiDestinationDispatch(ctx, twoDest,
+			[]build.ActiveJob{{
+				Name:        "old",
+				Service:     "bborbe/example",
+				Destination: build.DestinationDockerHub,
+			}},
+			func(context.Context, string, build.Credentials) (bool, error) { return false, nil })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeTrue())
+		Expect(result.Reason).To(BeEmpty())
+		_, job = jobs.CreateArgsForCall(0)
+		Expect(result.JobName).To(Equal(job.Name))
+
+		result, jobs, _, err = runMultiDestinationDispatch(ctx, twoDest,
+			[]build.ActiveJob{
+				{Name: "a", Service: "bborbe/other1"},
+				{Name: "b", Service: "bborbe/other2"},
+			},
+			func(context.Context, string, build.Credentials) (bool, error) { return false, nil })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeFalse())
+		Expect(result.Reason).To(Equal(build.ReasonBuildCapReached))
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, job = jobs.CreateArgsForCall(0)
+		Expect(job.Annotations[build.DestinationAnnotation]).To(Equal("dockerhub"))
+		Expect(result.JobName).To(Equal(job.Name))
+
+		result, jobs, _, err = runMultiDestinationDispatch(ctx, twoDest, nil,
+			func(context.Context, string, build.Credentials) (bool, error) { return false, nil })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Handled()).To(BeTrue())
+		Expect(result.Reason).To(BeEmpty())
+		Expect(jobs.CreateCallCount()).To(Equal(2))
+		_, firstJob := jobs.CreateArgsForCall(0)
+		Expect(firstJob.Annotations[build.DestinationAnnotation]).To(Equal("dockerhub"))
+		Expect(result.JobName).To(Equal(firstJob.Name))
+	})
+})
+
+var _ = Describe("DestinationAnnotation", func() {
+	It("is a valid Kubernetes annotation key", func() {
+		errs := validation.ValidateAnnotations(
+			map[string]string{build.DestinationAnnotation: string(build.DestinationDockerHub)},
+			field.NewPath("metadata", "annotations"),
+		)
+		Expect(errs).To(BeEmpty())
+		Expect(build.DestinationAnnotation).To(Equal("build.benjamin-borbe.de/destination"))
+	})
 })
 
 var _ = Describe("Request", func() {
@@ -432,6 +752,28 @@ var _ = Describe("ImageReference", func() {
 		Expect(build.ImageReference("docker.io/bborbe/example:latest", "v1.2.3")).
 			To(Equal("docker.io/bborbe/example:latest"))
 	})
+})
+
+var _ = Describe("DestinationOutcome", func() {
+	DescribeTable("Settled",
+		func(outcome build.DestinationOutcome, expected bool) {
+			Expect(outcome.Settled()).To(Equal(expected))
+		},
+		Entry("created Job",
+			build.DestinationOutcome{JobName: "build-example-v1-2-3-abc"}, true),
+		Entry("image_exists",
+			build.DestinationOutcome{Reason: build.ReasonImageExists}, true),
+		Entry("job-exists",
+			build.DestinationOutcome{Reason: build.ReasonJobExists}, true),
+		Entry("registry_unreachable",
+			build.DestinationOutcome{Reason: build.ReasonRegistryUnreachable}, false),
+		Entry("build_cap_reached",
+			build.DestinationOutcome{Reason: build.ReasonBuildCapReached}, false),
+		Entry("unrendered_token",
+			build.DestinationOutcome{Reason: build.ReasonUnrenderedToken}, false),
+		Entry("unknown_destination",
+			build.DestinationOutcome{Reason: build.ReasonUnknownDestination}, false),
+	)
 })
 
 var _ = Describe("Result.Handled", func() {

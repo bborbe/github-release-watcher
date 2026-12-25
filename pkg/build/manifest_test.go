@@ -336,6 +336,15 @@ var _ = Describe("NewJobName", func() {
 		long := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		Expect(len(build.NewJobName("bborbe/example", long))).To(BeNumerically("<=", 63))
 	})
+
+	It("keeps the unique suffix when the name is truncated", func() {
+		long := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		a := build.NewJobName("bborbe/example", long)
+		b := build.NewJobName("bborbe/example", long)
+		Expect(a).NotTo(Equal(b))
+		Expect(a).To(HaveLen(63))
+		Expect(a[len(a)-4:]).To(MatchRegexp(`^[a-z0-9]{4}$`))
+	})
 })
 
 var _ = Describe("JobImage", func() {

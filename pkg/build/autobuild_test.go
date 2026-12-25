@@ -6,6 +6,7 @@ package build_test
 
 import (
 	"context"
+	stderrors "errors"
 
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	. "github.com/onsi/ginkgo/v2"
@@ -109,5 +110,205 @@ dockerBuild:
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfg.Validate(ctx)).To(HaveOccurred())
+	})
+
+	DescribeTable("defaults pushSecret from the single destination class",
+		func(dest, expected string) {
+			cfg, err := build.ParseBuildConfig(
+				ctx,
+				[]byte("dockerBuild:\n  autoBuild: true\n  destinations: ["+dest+"]\n"),
+				"bborbe/example",
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.PushSecret).To(Equal(expected))
+		},
+		Entry("internal resolves the nuke secret", "internal", "docker"),
+		Entry("dockerhub resolves the default", "dockerhub", build.DefaultPushSecret),
+		Entry("ghcr resolves the default", "ghcr", build.DefaultPushSecret),
+	)
+
+	It("keeps an explicit pushSecret for a single destination", func() {
+		cfg, err := build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [internal]\n"+
+				"  pushSecret: explicit-secret\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.PushSecret).To(Equal("explicit-secret"))
+	})
+
+	It("leaves pushSecret empty for multiple destinations without a scalar", func() {
+		cfg, err := build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [dockerhub, internal]\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.PushSecret).To(BeEmpty())
+	})
+})
+
+//nolint:gosec // G101: the values are template placeholders, never credentials.
+const secretManifest = `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: build
+spec:
+  template:
+    spec:
+      volumes:
+        - name: docker-config
+          secret:
+            secretName: __PUSH_SECRET__
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+`
+
+var _ = Describe("Resolved push secrets", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("mounts the push secret for each destination class", func() {
+		cfg, err := build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [dockerhub, internal]\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+
+		targets, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(targets).To(HaveLen(2))
+
+		expected := map[build.Destination]string{
+			build.DestinationDockerHub: "buildkit-push",
+			build.DestinationInternal:  "docker",
+		}
+		for _, target := range targets {
+			p := renderParams()
+			p.Image = target.ImageRepository
+			p.PushSecret = target.PushSecret
+			job, err := build.RenderJob(ctx, []byte(secretManifest), p)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(job.Spec.Template.Spec.Volumes).To(HaveLen(1))
+			Expect(job.Spec.Template.Spec.Volumes[0].Secret.SecretName).To(
+				Equal(expected[target.Destination]),
+			)
+		}
+
+		cfg, err = build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [dockerhub]\n"+
+				"  pushSecret: registry-secret\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		targets, err = cfg.Targets(ctx, "bborbe/example")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(targets).To(HaveLen(1))
+		p := renderParams()
+		p.Image = targets[0].ImageRepository
+		p.PushSecret = targets[0].PushSecret
+		job, err := build.RenderJob(ctx, []byte(secretManifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Volumes[0].Secret.SecretName).To(Equal("registry-secret"))
+	})
+})
+
+var _ = Describe("DefaultPushSecretFor", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	DescribeTable("resolves each class default",
+		func(dest build.Destination, expected string) {
+			secret, err := build.DefaultPushSecretFor(ctx, dest)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secret).To(Equal(expected))
+		},
+		Entry("dockerhub", build.DestinationDockerHub, "buildkit-push"),
+		Entry("ghcr", build.DestinationGHCR, "buildkit-push"),
+		Entry("internal", build.DestinationInternal, "docker"),
+	)
+
+	It("rejects an unknown class", func() {
+		_, err := build.DefaultPushSecretFor(ctx, build.Destination("dockerhub-typo"))
+		Expect(err).To(HaveOccurred())
+		Expect(stderrors.Is(err, build.ErrUnknownDestination)).To(BeTrue())
+	})
+})
+
+var _ = Describe("Config.Targets", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("resolves each class default and image repository for multiple destinations", func() {
+		cfg := build.Config{Destinations: []string{"dockerhub", "internal"}}
+
+		targets, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(targets).To(Equal([]build.ResolvedTarget{
+			{
+				Destination:     build.DestinationDockerHub,
+				ImageRepository: "docker.io/bborbe/example",
+				PushSecret:      "buildkit-push",
+			},
+			{
+				Destination:     build.DestinationInternal,
+				ImageRepository: "docker.prod.nuke.benjamin-borbe.de:443/bborbe/example",
+				PushSecret:      "docker",
+			},
+		}))
+	})
+
+	It("applies an explicit scalar push secret to every destination", func() {
+		cfg := build.Config{
+			Destinations: []string{"dockerhub", "ghcr"},
+			PushSecret:   "registry-secret",
+		}
+
+		targets, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(targets).To(HaveLen(2))
+		for _, target := range targets {
+			Expect(target.PushSecret).To(Equal("registry-secret"))
+		}
+	})
+
+	It("keeps an empty push secret for a single destination", func() {
+		cfg := build.Config{Destinations: []string{"dockerhub"}}
+
+		targets, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(targets).To(HaveLen(1))
+		Expect(targets[0].PushSecret).To(BeEmpty())
+	})
+
+	It("rejects a config with no destinations", func() {
+		cfg := build.Config{}
+
+		_, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).To(HaveOccurred())
+		Expect(stderrors.Is(err, build.ErrBuildNotConfigured)).To(BeTrue())
+	})
+
+	It("rejects duplicate destination classes", func() {
+		cfg := build.Config{Destinations: []string{"dockerhub", "dockerhub"}}
+
+		Expect(cfg.Validate(ctx)).To(HaveOccurred())
+		_, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).To(HaveOccurred())
+		Expect(stderrors.Is(err, build.ErrBuildNotConfigured)).To(BeTrue())
 	})
 })

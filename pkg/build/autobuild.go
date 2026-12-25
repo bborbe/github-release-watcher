@@ -26,8 +26,9 @@ type DockerBuildConfig struct {
 	DockerBuild struct {
 		// AutoBuild opts the repo into automatic builds on release-tag push.
 		AutoBuild bool `json:"autoBuild"`
-		// Destinations names the registries the image is pushed to. The first is
-		// the image repository the template builds.
+		// Destinations names the registries the image is pushed to. Every
+		// declared destination is resolved by Config.Targets; the first is only
+		// the primary for legacy ImageRepositoryFor.
 		Destinations []string `json:"destinations"`
 		// PushSecret names the dockerconfigjson Secret mounted at /docker-config.
 		PushSecret string `json:"pushSecret"`
@@ -93,10 +94,18 @@ func ParseBuildConfig(ctx context.Context, raw []byte, repo string) (Config, err
 		)
 	}
 	b := cfg.DockerBuild
+	pushSecret := b.PushSecret
+	if pushSecret == "" && len(b.Destinations) == 1 {
+		if defaultSecret, err := DefaultPushSecretFor(
+			ctx, Destination(b.Destinations[0]),
+		); err == nil {
+			pushSecret = defaultSecret
+		}
+	}
 	return Config{
 		AutoBuild:       b.AutoBuild,
 		Destinations:    b.Destinations,
-		PushSecret:      orDefault(b.PushSecret, DefaultPushSecret),
+		PushSecret:      pushSecret,
 		DeadlineSeconds: orDefaultInt(b.DeadlineSeconds, DefaultDeadlineSeconds),
 		Dockerfile:      b.Dockerfile,
 		ServicePath:     orDefault(b.ServicePath, repo),

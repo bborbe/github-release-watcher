@@ -11,6 +11,10 @@ import (
 	"github.com/bborbe/errors"
 )
 
+// DestinationAnnotation is the Job annotation carrying the destination class
+// the Job builds for. It makes dedupe per destination.
+const DestinationAnnotation = "build.benjamin-borbe.de/destination"
+
 // Destination is one named destination class from `.maintainer.yaml`'s
 // `dockerBuild.destinations`.
 //
@@ -42,6 +46,28 @@ var registryHosts = map[Destination]string{
 	DestinationDockerHub: "docker.io",
 	DestinationGHCR:      "ghcr.io",
 	DestinationInternal:  "docker.prod.nuke.benjamin-borbe.de:443",
+}
+
+// destinationPushSecrets maps each class to its default push secret. dockerhub
+// and ghcr share DefaultPushSecret ("buildkit-push"); the in-house registry
+// needs the secret whose auths key is the nuke host, not the docker.io one.
+var destinationPushSecrets = map[Destination]string{
+	DestinationDockerHub: DefaultPushSecret,
+	DestinationGHCR:      DefaultPushSecret,
+	DestinationInternal:  "docker",
+}
+
+// DefaultPushSecretFor returns the class-default push secret for a destination.
+func DefaultPushSecretFor(ctx context.Context, dest Destination) (string, error) {
+	secret, ok := destinationPushSecrets[dest]
+	if !ok {
+		return "", errors.Wrapf(
+			ctx, ErrUnknownDestination,
+			"resolve push secret destination=%s (known: dockerhub, ghcr, internal)",
+			dest,
+		)
+	}
+	return secret, nil
 }
 
 // ErrUnknownDestination reports a destination class this build arm cannot

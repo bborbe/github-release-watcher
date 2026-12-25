@@ -13,6 +13,7 @@ import (
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -154,5 +155,47 @@ var _ = Describe("BuildCredentialReader", func() {
 		)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).NotTo(ContainSubstring("s3cret-not-json"))
+	})
+})
+
+var _ = Describe("BuildJobLister", func() {
+	It("reads the destination annotation into ActiveJob.Destination", func() {
+		ctx := context.Background()
+		annotated := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-annotated",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+				Annotations: map[string]string{
+					"build.benjamin-borbe.de/service": "bborbe/example",
+					build.DestinationAnnotation:       "dockerhub",
+				},
+			},
+		}
+		unannotated := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-plain",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+			},
+		}
+		clientset := fake.NewSimpleClientset(annotated, unannotated)
+
+		active, err := pkg.NewBuildJobLister(clientset).ActiveByTag(ctx, "v1.2.3")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(active).To(HaveLen(2))
+		byName := map[string]build.ActiveJob{}
+		for _, a := range active {
+			byName[a.Name] = a
+		}
+		Expect(byName["build-example-v1-2-3-annotated"].Destination).
+			To(Equal(build.Destination("dockerhub")))
+		Expect(byName["build-example-v1-2-3-plain"].Destination).To(BeEmpty())
 	})
 })
