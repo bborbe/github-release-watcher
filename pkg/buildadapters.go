@@ -158,8 +158,9 @@ func (l *buildJobLister) ActiveByTag(
 			continue
 		}
 		active = append(active, build.ActiveJob{
-			Name:    job.Name,
-			Service: job.Annotations[BuildJobServiceAnnotation],
+			Name:        job.Name,
+			Service:     job.Annotations[BuildJobServiceAnnotation],
+			Destination: build.Destination(job.Annotations[build.DestinationAnnotation]),
 		})
 	}
 	return active, nil

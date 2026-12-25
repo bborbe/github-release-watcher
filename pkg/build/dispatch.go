@@ -287,10 +287,6 @@ type outcome struct {
 	proceed  bool
 }
 
-func (o outcome) Result() Result {
-	return Result{JobName: o.job.Name, Reason: o.reason}
-}
-
 func (d *dispatcher) Dispatch(ctx context.Context, req Request, trigger Trigger) error {
 	_, err := d.DispatchAndReport(ctx, req, trigger)
 	return err
@@ -304,37 +300,47 @@ func (d *dispatcher) DispatchAndReport(
 	if err := req.Validate(ctx); err != nil {
 		return Result{}, err
 	}
-	out, err := d.prepare(ctx, req, trigger)
+	outcomes, err := d.prepare(ctx, req, trigger)
 	if err != nil {
 		return Result{}, err
 	}
-	if !out.proceed {
-		return out.Result(), nil
+	var result Result
+	for _, out := range outcomes {
+		if out.proceed {
+			if err := d.create(ctx, req, out.job, out.imageRef, trigger); err != nil {
+				return Result{}, err
+			}
+			if result.JobName == "" {
+				result.JobName = out.job.Name
+			}
+			continue
+		}
+		if result.Reason == "" && out.reason != "" {
+			result.Reason = out.reason
+		}
 	}
-	if err := d.create(ctx, req, out.job, out.imageRef, trigger); err != nil {
-		return Result{}, err
-	}
-	return Result{JobName: out.job.Name}, nil
+	return result, nil
 }
 
 // prepare runs the gates that decide whether a build should happen at all. It
-// returns proceed=false when a gate legitimately says "build nothing" — that
-// is a successful cycle, not an error.
+// returns one outcome per declared destination. Config-level gates return a
+// single-element slice; proceed=false on an outcome means a gate legitimately
+// said "build nothing" for that destination — a successful cycle, not an error.
 func (d *dispatcher) prepare(
 	ctx context.Context,
 	req Request,
 	trigger Trigger,
-) (outcome, error) {
+) ([]outcome, error) {
 	cfg, err := d.deps.Configs.Config(ctx, req.Repo)
 	if err != nil {
-		return outcome{},
+		return nil,
 			errors.Wrapf(ctx, err, "resolve build config repo=%s", req.Repo)
 	}
 	if !cfg.AutoBuild {
-		return d.skip(req, trigger, ReasonNoAutoBuild), nil
+		return []outcome{d.skip(req, trigger, ReasonNoAutoBuild)}, nil
 	}
 	if err := cfg.Validate(ctx); err != nil {
-		return d.skip(req, trigger, ReasonNoBuildConfig), nil
+		return []outcome{d.skip(req, trigger, ReasonNoBuildConfig)}, nil
 	}
 
 	// The destination is a named class, so it resolves to a registry host
@@ -344,33 +350,72 @@ func (d *dispatcher) prepare(
 	// never has it.
 	targets, err := cfg.Targets(ctx, req.Repo)
 	if err != nil {
-		return d.skip(req, trigger, ReasonUnknownDestination), nil
+		return []outcome{d.skip(req, trigger, ReasonUnknownDestination)}, nil
 	}
-	// Per-destination dispatch ships later; this arm builds the primary
-	// destination's Job and probes the same resolved image and secret.
-	target := targets[0]
 
 	raw, err := d.deps.Manifests.LoadBuildJobManifest(ctx, req.Repo, req.Tag)
 	if err != nil {
-		return outcome{},
+		return nil,
 			errors.Wrapf(ctx, err, "load build job manifest repo=%s tag=%s", req.Repo, req.Tag)
 	}
 	if len(raw) == 0 {
-		return d.skip(req, trigger, ReasonNoBuildManifest), nil
+		return []outcome{d.skip(req, trigger, ReasonNoBuildManifest)}, nil
 	}
 
+	firstJob, skip, err := d.renderTarget(ctx, raw, req, cfg, targets[0], trigger)
+	if err != nil {
+		return nil, err
+	}
+	if skip != nil {
+		return []outcome{*skip}, nil
+	}
+
+	// Pre-flight probing stays on the primary destination until per-destination
+	// probing ships: a hit here returns one outcome and creates no Job at all.
+	probe, err := d.preflight(ctx, req, trigger, targets[0])
+	if err != nil {
+		return nil, err
+	}
+	if probe != nil {
+		return []outcome{*probe}, nil
+	}
+
+	return d.admitTargets(ctx, req, trigger, cfg, raw, targets, firstJob)
+}
+
+// renderTarget renders one destination's Job. A manifest asking for a value the
+// renderer cannot supply is a skip for that destination, not an error.
+func (d *dispatcher) renderTarget(
+	ctx context.Context,
+	raw []byte,
+	req Request,
+	cfg Config,
+	target ResolvedTarget,
+	trigger Trigger,
+) (batchv1.Job, *outcome, error) {
 	job, err := d.render(ctx, raw, req, cfg, target)
 	if err != nil {
 		if stderrors.Is(err, ErrUnrenderedToken) {
-			return d.skip(req, trigger, ReasonUnrenderedToken), nil
+			skip := d.skip(req, trigger, ReasonUnrenderedToken)
+			return batchv1.Job{}, &skip, nil
 		}
-		return outcome{}, err
+		return batchv1.Job{}, nil, err
 	}
+	return job, nil, nil
+}
 
+// preflight probes the registry for the primary destination. It returns a
+// non-nil outcome when the probe decides no build should proceed.
+func (d *dispatcher) preflight(
+	ctx context.Context,
+	req Request,
+	trigger Trigger,
+	target ResolvedTarget,
+) (*outcome, error) {
 	imageRef := ImageReference(target.ImageRepository, req.Tag)
 	creds, err := d.credentials(ctx, target.PushSecret, imageRef)
 	if err != nil {
-		return outcome{}, err
+		return nil, err
 	}
 	exists, err := d.deps.Images.Exists(ctx, imageRef, creds)
 	if err != nil {
@@ -387,7 +432,8 @@ func (d *dispatcher) prepare(
 			imageRef,
 			err,
 		)
-		return outcome{reason: ReasonRegistryUnreachable}, nil
+		out := outcome{reason: ReasonRegistryUnreachable}
+		return &out, nil
 	}
 	if exists {
 		d.deps.Metrics.IncFilterSkipped(string(ReasonImageExists))
@@ -395,10 +441,51 @@ func (d *dispatcher) prepare(
 			"github-release-watcher build skipped repo=%s ref=%s trigger=%s reason=image_exists image=%s",
 			req.Repo, req.Ref(), trigger, imageRef,
 		)
-		return outcome{reason: ReasonImageExists}, nil
+		out := outcome{reason: ReasonImageExists}
+		return &out, nil
 	}
+	return nil, nil
+}
 
-	return d.admit(ctx, req, trigger, job, imageRef)
+// admitTargets renders each remaining destination and runs dedupe and cap for
+// every destination, using the Job already rendered for the first target.
+func (d *dispatcher) admitTargets(
+	ctx context.Context,
+	req Request,
+	trigger Trigger,
+	cfg Config,
+	raw []byte,
+	targets []ResolvedTarget,
+	firstJob batchv1.Job,
+) ([]outcome, error) {
+	outcomes := make([]outcome, 0, len(targets))
+	first, err := d.admit(
+		ctx, req, trigger, targets[0], firstJob,
+		ImageReference(targets[0].ImageRepository, req.Tag),
+	)
+	if err != nil {
+		return nil, err
+	}
+	outcomes = append(outcomes, first)
+	for _, target := range targets[1:] {
+		job, skip, err := d.renderTarget(ctx, raw, req, cfg, target, trigger)
+		if err != nil {
+			return nil, err
+		}
+		if skip != nil {
+			outcomes = append(outcomes, *skip)
+			continue
+		}
+		out, err := d.admit(
+			ctx, req, trigger, target, job,
+			ImageReference(target.ImageRepository, req.Tag),
+		)
+		if err != nil {
+			return nil, err
+		}
+		outcomes = append(outcomes, out)
+	}
+	return outcomes, nil
 }
 
 // credentials resolves the registry credentials the build will push with, so
@@ -443,7 +530,7 @@ func (d *dispatcher) render(
 	if err != nil {
 		return batchv1.Job{}, err
 	}
-	return RenderJob(ctx, raw, RenderParams{
+	job, err := RenderJob(ctx, raw, RenderParams{
 		JobName:         NewJobName(req.Repo, req.Tag),
 		RepoURL:         RepoURL(req.Repo),
 		Ref:             req.Ref(),
@@ -459,6 +546,14 @@ func (d *dispatcher) render(
 		DockerfilePath:  cfg.DockerfilePath,
 		VendorGoImage:   vendorGoImage,
 	})
+	if err != nil {
+		return batchv1.Job{}, err
+	}
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[DestinationAnnotation] = string(target.Destination)
+	return job, nil
 }
 
 // vendorGoImage derives the golang image the build Job's `vendor` init
@@ -484,6 +579,7 @@ func (d *dispatcher) admit(
 	ctx context.Context,
 	req Request,
 	trigger Trigger,
+	target ResolvedTarget,
 	job batchv1.Job,
 	imageRef string,
 ) (outcome, error) {
@@ -494,6 +590,12 @@ func (d *dispatcher) admit(
 	}
 	for _, a := range active {
 		if a.Service != req.ServicePath() {
+			continue
+		}
+		// A pre-change Job has no destination annotation and matches any
+		// destination for that tag; a Job annotated for a different destination
+		// does not suppress this one.
+		if a.Destination != "" && a.Destination != target.Destination {
 			continue
 		}
 		d.deps.Metrics.IncBuildDispatched("exists")

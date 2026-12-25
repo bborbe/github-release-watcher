@@ -72,6 +72,10 @@ type ActiveJob struct {
 	Name string
 	// Service is the `build.benjamin-borbe.de/service` annotation value.
 	Service string
+	// Destination is the `build.benjamin-borbe.de/destination` annotation value.
+	// Empty for a Job created before the annotation existed; such a Job matches
+	// any destination for dedupe.
+	Destination Destination
 }
 
 //counterfeiter:generate -o ../../mocks/build_job_lister.go --fake-name BuildJobLister . JobLister

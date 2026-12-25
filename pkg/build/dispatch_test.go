@@ -10,9 +10,15 @@ import (
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/mocks"
+	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
+	validation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // buildJobManifest is a minimal in-repo build recipe in the canonical dialect.
@@ -376,6 +382,131 @@ spec:
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("not a valid Kubernetes label value"))
 		Expect(jobs.CreateCallCount()).To(Equal(0))
+	})
+
+	It("creates one build job per declared destination", func() {
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(2))
+		byDest := map[string]batchv1.Job{}
+		for i := 0; i < jobs.CreateCallCount(); i++ {
+			_, job := jobs.CreateArgsForCall(i)
+			dest, ok := job.Annotations[build.DestinationAnnotation]
+			Expect(ok).To(BeTrue())
+			byDest[dest] = job
+		}
+		Expect(byDest).To(HaveLen(2))
+		dockerhub := byDest["dockerhub"]
+		internal := byDest["internal"]
+		Expect(build.JobImage(dockerhub)).To(Equal("docker.io/bborbe/example:v1.2.3"))
+		Expect(build.JobImage(internal)).To(Equal(
+			"docker.prod.nuke.benjamin-borbe.de:443/bborbe/example:v1.2.3"))
+		Expect(dockerhub.Annotations[build.DestinationAnnotation]).To(Equal("dockerhub"))
+		Expect(internal.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+		Expect(dockerhub.Name).To(HavePrefix("build-example-v1-2-3-"))
+		Expect(internal.Name).To(HavePrefix("build-example-v1-2-3-"))
+		Expect(dockerhub.Name).NotTo(Equal(internal.Name))
+	})
+
+	It("dedupes per destination", func() {
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-existing",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+				Annotations: map[string]string{
+					"build.benjamin-borbe.de/service": "bborbe/example",
+					build.DestinationAnnotation:       "dockerhub",
+				},
+			},
+		}
+		clientset := fake.NewSimpleClientset(job)
+		dispatcher = build.NewDispatcher(build.Deps{
+			Manifests:   manifests,
+			Jobs:        jobs,
+			Images:      images,
+			Credentials: creds,
+			Configs:     configs,
+			Epochs:      epochs,
+			ActiveJobs:  pkg.NewBuildJobLister(clientset),
+			Metrics:     metrics,
+			Files:       files,
+		})
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		Expect(dispatcher.Dispatch(ctx, req, build.TriggerWebhook)).To(Succeed())
+
+		Expect(jobs.CreateCallCount()).To(Equal(1))
+		_, created := jobs.CreateArgsForCall(0)
+		Expect(created.Annotations[build.DestinationAnnotation]).To(Equal("internal"))
+	})
+
+	It("treats a pre-change job as matching any destination", func() {
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "build-example-v1-2-3-preexisting",
+				Namespace: build.DefaultBuildNamespace,
+				Labels: map[string]string{
+					"app.kubernetes.io/component": "build",
+					"app.kubernetes.io/version":   "v1.2.3",
+				},
+				Annotations: map[string]string{
+					"build.benjamin-borbe.de/service": "bborbe/example",
+				},
+			},
+		}
+		clientset := fake.NewSimpleClientset(job)
+		dispatcher = build.NewDispatcher(build.Deps{
+			Manifests:   manifests,
+			Jobs:        jobs,
+			Images:      images,
+			Credentials: creds,
+			Configs:     configs,
+			Epochs:      epochs,
+			ActiveJobs:  pkg.NewBuildJobLister(clientset),
+			Metrics:     metrics,
+			Files:       files,
+		})
+		configs.ConfigReturns(build.Config{
+			AutoBuild:       true,
+			Destinations:    []string{"dockerhub", "internal"},
+			PushSecret:      "",
+			DeadlineSeconds: 900,
+		}, nil)
+		images.ExistsReturns(false, nil)
+
+		result, err := dispatcher.DispatchAndReport(ctx, req, build.TriggerWebhook)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(jobs.CreateCallCount()).To(Equal(0))
+		Expect(result.Handled()).To(BeTrue())
+	})
+})
+
+var _ = Describe("DestinationAnnotation", func() {
+	It("is a valid Kubernetes annotation key", func() {
+		errs := validation.ValidateAnnotations(
+			map[string]string{build.DestinationAnnotation: string(build.DestinationDockerHub)},
+			field.NewPath("metadata", "annotations"),
+		)
+		Expect(errs).To(BeEmpty())
+		Expect(build.DestinationAnnotation).To(Equal("build.benjamin-borbe.de/destination"))
 	})
 })
 

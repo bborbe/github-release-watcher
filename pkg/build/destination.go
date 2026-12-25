@@ -11,6 +11,10 @@ import (
 	"github.com/bborbe/errors"
 )
 
+// DestinationAnnotation is the Job annotation carrying the destination class
+// the Job builds for. It makes dedupe per destination.
+const DestinationAnnotation = "build.benjamin-borbe.de/destination"
+
 // Destination is one named destination class from `.maintainer.yaml`'s
 // `dockerBuild.destinations`.
 //

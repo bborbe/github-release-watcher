@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [001-multi-destination-builds]
+summary: Added per-destination Job annotation, surfaced it through the active-job lister, and looped dispatch to render, dedupe and create one Job per declared destination.
+execution_id: github-release-watcher-multidest-exec-002-spec-001-destination-annotation-dedupe
+dark-factory-version: v0.201.8
 created: "2026-12-25T02:50:00Z"
 queued: "2026-12-25T02:24:40Z"
+started: "2026-12-25T02:28:10Z"
+completed: "2026-12-25T02:32:36Z"
 branch: dark-factory/multi-destination-builds
 ---
 
