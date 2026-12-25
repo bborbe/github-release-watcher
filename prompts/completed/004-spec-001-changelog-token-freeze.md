@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [001-multi-destination-builds]
+summary: Added the Unreleased multi-destination changelog bullet and verified the frozen 16-token set and all focused specs with precommit passing
+execution_id: github-release-watcher-multidest-exec-004-spec-001-changelog-token-freeze
+dark-factory-version: v0.201.8
 created: "2026-12-25T02:50:00Z"
 queued: "2026-12-25T02:24:40Z"
+started: "2026-12-25T02:37:29Z"
+completed: "2026-12-25T02:38:44Z"
 branch: dark-factory/multi-destination-builds
 ---
 
