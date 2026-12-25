@@ -401,10 +401,16 @@ func uniqueStrings(in []string) []string {
 // the pre-create lookup in the dispatcher, not the name — the name only has to
 // make a legitimate re-run possible.
 func NewJobName(repo, tag string) string {
-	return dnsLabel(
-		"build-" + ImageBase(repo) + "-" + tag + "-" +
-			nowUTC().Format("20060102-150405") + "-" + randomSuffix(),
-	)
+	suffix := nowUTC().Format("20060102-150405") + "-" + randomSuffix()
+	prefix := dnsLabel("build-" + ImageBase(repo) + "-" + tag)
+	// The unique suffix must survive the 63-character cap: truncating the
+	// whole name would cut it off for long repo/tag names and let two
+	// dispatches (e.g. two destinations in one dispatch) collide on the same
+	// Job name, where Create's AlreadyExists would silently skip a build.
+	if budget := 63 - 1 - len(suffix); len(prefix) > budget {
+		prefix = strings.Trim(prefix[:budget], "-")
+	}
+	return prefix + "-" + suffix
 }
 
 // nowUTC is a package variable so tests can pin the timestamp component.

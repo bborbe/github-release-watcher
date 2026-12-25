@@ -372,7 +372,13 @@ func (d *dispatcher) prepare(
 	// never has it.
 	targets, err := cfg.Targets(ctx, req.Repo)
 	if err != nil {
-		return d.skip(req, trigger, ReasonUnknownDestination), nil
+		if stderrors.Is(err, ErrUnknownDestination) {
+			return d.skip(req, trigger, ReasonUnknownDestination), nil
+		}
+		if stderrors.Is(err, ErrBuildNotConfigured) {
+			return d.skip(req, trigger, ReasonNoBuildConfig), nil
+		}
+		return Result{}, errors.Wrapf(ctx, err, "resolve build targets repo=%s", req.Repo)
 	}
 
 	raw, err := d.deps.Manifests.LoadBuildJobManifest(ctx, req.Repo, req.Tag)
