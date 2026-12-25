@@ -302,4 +302,13 @@ var _ = Describe("Config.Targets", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(stderrors.Is(err, build.ErrBuildNotConfigured)).To(BeTrue())
 	})
+
+	It("rejects duplicate destination classes", func() {
+		cfg := build.Config{Destinations: []string{"dockerhub", "dockerhub"}}
+
+		Expect(cfg.Validate(ctx)).To(HaveOccurred())
+		_, err := cfg.Targets(ctx, "bborbe/example")
+		Expect(err).To(HaveOccurred())
+		Expect(stderrors.Is(err, build.ErrBuildNotConfigured)).To(BeTrue())
+	})
 })

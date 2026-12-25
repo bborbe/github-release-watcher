@@ -121,14 +121,26 @@ func (c Config) Validate(ctx context.Context) error {
 	// second entry naming a class the fleet cannot resolve is the same
 	// configuration fault, and validating it here surfaces the typo once
 	// instead of the day the second destination is wired.
-	for _, dest := range c.Destinations {
-		if !ValidateDestination(Destination(dest)) {
+	seen := make(map[Destination]struct{}, len(c.Destinations))
+	for _, raw := range c.Destinations {
+		dest := Destination(raw)
+		if !ValidateDestination(dest) {
 			return errors.Wrapf(
 				ctx, ErrUnknownDestination,
 				"dockerBuild.destinations contains %q (known: dockerhub, ghcr, internal)",
-				dest,
+				raw,
 			)
 		}
+		// A repeated class would dispatch two Jobs for the same destination
+		// and tag: reject it as a configuration fault rather than building
+		// the same image twice.
+		if _, ok := seen[dest]; ok {
+			return errors.Wrapf(
+				ctx, ErrBuildNotConfigured,
+				"dockerBuild.destinations contains %q more than once", raw,
+			)
+		}
+		seen[dest] = struct{}{}
 	}
 	return nil
 }
@@ -154,11 +166,19 @@ func (c Config) Targets(ctx context.Context, repo string) ([]ResolvedTarget, err
 		return nil, errors.Wrapf(ctx, ErrBuildNotConfigured, "dockerBuild.destinations is empty")
 	}
 	targets := make([]ResolvedTarget, 0, len(c.Destinations))
+	seen := make(map[Destination]struct{}, len(c.Destinations))
 	for _, raw := range c.Destinations {
 		if err := ctx.Err(); err != nil {
 			return nil, errors.Wrapf(ctx, err, "resolve destinations repo=%s", repo)
 		}
 		dest := Destination(raw)
+		if _, ok := seen[dest]; ok {
+			return nil, errors.Wrapf(
+				ctx, ErrBuildNotConfigured,
+				"dockerBuild.destinations contains %q more than once", raw,
+			)
+		}
+		seen[dest] = struct{}{}
 		imageRepo, err := ImageRepository(ctx, dest, repo)
 		if err != nil {
 			return nil, errors.Wrapf(
