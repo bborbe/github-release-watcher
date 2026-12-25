@@ -104,6 +104,32 @@ dockerBuild:
 		Expect(cfg.DeadlineSeconds).To(Equal(1200))
 	})
 
+	It("defaults gitSecret and mintImage from the reference renderer", func() {
+		// A mint-template repo that opts in with only autoBuild + destinations
+		// must still render: the template's mint-token container needs both the
+		// Secret name and a resolvable image digest.
+		cfg, err := build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [dockerhub]\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.GitSecret).To(Equal(build.DefaultGitSecret))
+		Expect(cfg.MintImage).To(Equal(build.DefaultMintImage))
+	})
+
+	It("keeps an explicitly configured gitSecret and mintImage", func() {
+		cfg, err := build.ParseBuildConfig(
+			ctx,
+			[]byte("dockerBuild:\n  autoBuild: true\n  destinations: [dockerhub]\n"+
+				"  gitSecret: git-app-other\n  mintImage: registry.example/mint@sha256:abc123\n"),
+			"bborbe/example",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.GitSecret).To(Equal("git-app-other"))
+		Expect(cfg.MintImage).To(Equal("registry.example/mint@sha256:abc123"))
+	})
+
 	It("rejects a config with no destinations — there is no image to build", func() {
 		cfg, err := build.ParseBuildConfig(
 			ctx, []byte("dockerBuild:\n  autoBuild: true\n"), "bborbe/example",

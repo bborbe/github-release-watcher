@@ -37,6 +37,11 @@ type Config struct {
 	ContextPath string
 	// DockerfilePath is the BuildKit dockerfile local. Empty mirrors ContextPath.
 	DockerfilePath string
+	// GitSecret names the generic Secret holding the GitHub App credential
+	// (APP_ID, INSTALLATION_ID, PEM_KEY). Empty means DefaultGitSecret.
+	GitSecret string
+	// MintImage is the mint image, pinned by digest. Empty means DefaultMintImage.
+	MintImage string
 }
 
 // ErrBuildNotConfigured reports that a repo has no usable `dockerBuild` block.
