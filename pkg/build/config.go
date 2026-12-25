@@ -155,6 +155,9 @@ func (c Config) Targets(ctx context.Context, repo string) ([]ResolvedTarget, err
 	}
 	targets := make([]ResolvedTarget, 0, len(c.Destinations))
 	for _, raw := range c.Destinations {
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Wrapf(ctx, err, "resolve destinations repo=%s", repo)
+		}
 		dest := Destination(raw)
 		imageRepo, err := ImageRepository(ctx, dest, repo)
 		if err != nil {

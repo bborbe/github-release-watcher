@@ -392,6 +392,10 @@ func (d *dispatcher) prepare(
 	activeCount := len(active)
 	outcomes := make([]DestinationOutcome, 0, len(targets))
 	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return Result{},
+				errors.Wrapf(ctx, err, "dispatch build repo=%s tag=%s", req.Repo, req.Tag)
+		}
 		out, err := d.dispatchTarget(
 			ctx, req, trigger, cfg, raw, target, active, &activeCount,
 		)
