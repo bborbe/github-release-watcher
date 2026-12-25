@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.18.0
 
 - feat: honour every declared `dockerBuild` destination in multi-destination builds — one Job per destination class with its own image repository, push secret, pre-flight probe and dedupe, so a repo declaring `[dockerhub, internal]` publishes to both from one release tag
 - feat: probe each build destination independently in the dispatcher so an already-published image skips only that destination and an unreachable registry fails closed for that destination while the others still build, reporting an aggregate `Result` that is handled only when every `DestinationOutcome` is settled
