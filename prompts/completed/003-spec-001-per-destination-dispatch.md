@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [001-multi-destination-builds]
+summary: Moved the pre-flight probe and Job creation into a per-destination dispatch loop with DestinationOutcome, aggregate Result settlement, and added the three required specs plus DestinationOutcome table tests.
+execution_id: github-release-watcher-multidest-exec-003-spec-001-per-destination-dispatch
+dark-factory-version: v0.201.8
 created: "2026-12-25T02:50:00Z"
 queued: "2026-12-25T02:24:40Z"
+started: "2026-12-25T02:32:38Z"
+completed: "2026-12-25T02:37:27Z"
 branch: dark-factory/multi-destination-builds
 ---
 

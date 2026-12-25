@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- feat: probe each build destination independently in the dispatcher so an already-published image skips only that destination and an unreachable registry fails closed for that destination while the others still build, reporting an aggregate `Result` that is handled only when every `DestinationOutcome` is settled
 - feat: label each build Job with its destination class via the `build.benjamin-borbe.de/destination` annotation, surface it through the active-job lister, and dispatch one Job per declared `dockerBuild.destinations` class with dedupe per destination (a pre-change Job without the annotation still matches any destination for its tag)
 - feat: resolve every declared `dockerBuild.destinations` class to its own image repository and push secret via `Config.Targets`, and default the push secret from the destination class (`dockerhub`/`ghcr` → `buildkit-push`, `internal` → `docker`) for single-destination configs while multi-destination configs leave the scalar secret empty and resolve each class default per target
 
