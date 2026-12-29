@@ -115,8 +115,8 @@ var _ = Describe("end-to-end command flow through wired executor (spec 067 AC 8 
 			// invoked exactly once.
 			_, _, err := executor.HandleCommand(ctx, nil, newCommandObject())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(watcher.PollCallCount()).To(Equal(1),
-				"valid command must invoke Watcher.Poll exactly once")
+			Expect(watcher.PollIfIdleCallCount()).To(Equal(1),
+				"valid command must invoke Watcher.PollIfIdle exactly once")
 		},
 	)
 })
