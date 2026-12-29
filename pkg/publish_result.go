@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bborbe/cqrs/base"
+	libtime "github.com/bborbe/time"
 )
 
 // PublishResultAwaiter waits for the CQRS result of a published CreateTaskCommand.
@@ -30,15 +31,21 @@ type PublishResultAwaiter interface {
 // Results may arrive before Await is called (a fast controller answers while
 // the poll cycle is still publishing the remaining repos), so Handle buffers
 // them; the buffer is pruned on every Handle to keep it bounded.
-type ResultCollector struct {
+type ResultCollector interface {
+	PublishResultAwaiter
+	base.ResultHandler
+}
+
+type resultCollector struct {
 	mu      sync.Mutex
 	waiters map[base.RequestID]chan base.Result
 	buffers map[base.RequestID]bufferedResult
+	clock   libtime.CurrentDateTimeGetter
 }
 
 type bufferedResult struct {
 	result     base.Result
-	receivedAt time.Time
+	receivedAt libtime.DateTime
 }
 
 // resultBufferTTL bounds how long an unclaimed result is kept. It is longer
@@ -46,20 +53,23 @@ type bufferedResult struct {
 // Await calls is still delivered.
 const resultBufferTTL = 10 * time.Minute
 
-// NewResultCollector returns an empty ResultCollector.
-func NewResultCollector() *ResultCollector {
-	return &ResultCollector{
+// NewResultCollector returns an empty ResultCollector. The clock is injected so
+// tests can fix the current time (libtime go-time rule: never time.Now() in
+// business logic).
+func NewResultCollector(clock libtime.CurrentDateTimeGetter) ResultCollector {
+	return &resultCollector{
 		waiters: make(map[base.RequestID]chan base.Result),
 		buffers: make(map[base.RequestID]bufferedResult),
+		clock:   clock,
 	}
 }
 
 // HandleResult stores the result and delivers it to a waiting Await caller, if
 // any. It implements base.ResultHandler.
-func (c *ResultCollector) HandleResult(_ context.Context, result base.Result) error {
+func (c *resultCollector) HandleResult(_ context.Context, result base.Result) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pruneLocked(time.Now())
+	c.pruneLocked(c.clock.Now())
 	if ch, ok := c.waiters[result.RequestID]; ok {
 		delete(c.waiters, result.RequestID)
 		select {
@@ -68,14 +78,14 @@ func (c *ResultCollector) HandleResult(_ context.Context, result base.Result) er
 		}
 		return nil
 	}
-	c.buffers[result.RequestID] = bufferedResult{result: result, receivedAt: time.Now()}
+	c.buffers[result.RequestID] = bufferedResult{result: result, receivedAt: c.clock.Now()}
 	return nil
 }
 
 // Await blocks until each request id has a result or ctx is done, returning
 // the results that arrived. A result that arrived before Await was called is
 // returned immediately.
-func (c *ResultCollector) Await(
+func (c *resultCollector) Await(
 	ctx context.Context,
 	requestIDs []base.RequestID,
 ) map[base.RequestID]base.Result {
@@ -111,9 +121,9 @@ func (c *ResultCollector) Await(
 
 // pruneLocked drops buffered results older than resultBufferTTL. The caller
 // holds c.mu.
-func (c *ResultCollector) pruneLocked(now time.Time) {
+func (c *resultCollector) pruneLocked(now libtime.DateTime) {
 	for id, buffered := range c.buffers {
-		if now.Sub(buffered.receivedAt) > resultBufferTTL {
+		if now.Sub(buffered.receivedAt).Duration() > resultBufferTTL {
 			delete(c.buffers, id)
 		}
 	}

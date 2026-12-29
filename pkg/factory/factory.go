@@ -45,7 +45,7 @@ func CreateKafkaSender(
 func CreateResultConsumer(
 	saramaClientProvider libkafka.SaramaClientProvider,
 	db libkv.DB,
-	collector *pkg.ResultCollector,
+	collector pkg.ResultCollector,
 	topicPrefix base.TopicPrefix,
 ) run.Func {
 	return cdb.RunResultConsumerDefault(

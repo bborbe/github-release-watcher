@@ -161,7 +161,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	// exists (record-after-success).
 	saramaClientProvider := libkafka.NewSaramaClientProviderNew(a.KafkaBrokers)
 	db := pkg.NewMemDB()
-	resultCollector := pkg.NewResultCollector()
+	resultCollector := pkg.NewResultCollector(libtime.NewCurrentDateTime())
 	resultConsumer := factory.CreateResultConsumer(
 		saramaClientProvider,
 		db,

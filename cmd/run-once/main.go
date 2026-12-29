@@ -24,6 +24,7 @@ import (
 	libkafka "github.com/bborbe/kafka"
 	libsentry "github.com/bborbe/sentry"
 	"github.com/bborbe/service"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -180,8 +181,8 @@ func startResultConsumer(
 	ctx context.Context,
 	brokers libkafka.Brokers,
 	topicPrefix base.TopicPrefix,
-) (*pkg.ResultCollector, func()) {
-	collector := pkg.NewResultCollector()
+) (pkg.ResultCollector, func()) {
+	collector := pkg.NewResultCollector(libtime.NewCurrentDateTime())
 	resultConsumer := factory.CreateResultConsumer(
 		libkafka.NewSaramaClientProviderNew(brokers),
 		pkg.NewMemDB(),
