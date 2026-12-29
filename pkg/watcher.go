@@ -8,6 +8,7 @@ import (
 	"context"
 	stderrors "errors"
 	"strings"
+	"sync"
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg/filter"
@@ -22,6 +23,10 @@ import (
 // for github-releaser-agent to consume.
 type Watcher interface {
 	// Poll runs one scan cycle. Safe to call repeatedly on an interval.
+	//
+	// Concurrent Poll calls on the same watcher are serialised: a second
+	// caller waits for the in-flight cycle to finish and then sees the cursor
+	// that cycle saved, so a tag already dispatched is not dispatched again.
 	//
 	// skipSHAUnchanged controls whether the SHA-unchanged dedup gate is
 	// composed into this cycle's filter chain. The poll-interval loop
@@ -79,6 +84,10 @@ type watcher struct {
 	// inside this cycle rather than on its own ticker so it inherits the quota
 	// gate and does not double the scan's API cost.
 	backstop TagBackstop
+	// pollMutex serialises whole Poll cycles on this watcher instance so two
+	// overlapping cycles cannot both load the same pre-dispatch cursor and
+	// both dispatch the same tag.
+	pollMutex sync.Mutex
 }
 
 // Poll implements Watcher. When skipSHAUnchanged is true the cycle filter
@@ -102,6 +111,8 @@ type watcher struct {
 //  4. SaveCursor (skip on abort)
 //  5. IncPollCycle("success")
 func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string) error {
+	w.pollMutex.Lock()
+	defer w.pollMutex.Unlock()
 	cursorState, err := LoadCursor(ctx, w.cursorPath)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "load cursor path=%s", w.cursorPath)

@@ -9,6 +9,8 @@ import (
 	stderrors "errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/bborbe/github-release-watcher/mocks"
 	"github.com/bborbe/github-release-watcher/pkg"
@@ -965,5 +967,87 @@ var _ = Describe("pkg.Watcher.Poll tag backstop", func() {
 		cursor, err := pkg.LoadCursor(ctx, cursorPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cursor.Repos).NotTo(HaveKey("github.com/bborbe/docker-utils"))
+	})
+})
+
+var _ = Describe("pkg.Watcher.Poll serialises overlapping cycles", func() {
+	var (
+		ctx        context.Context
+		ghClient   *mocks.GitHubClient
+		publisher  *mocks.TaskPublisher
+		metrics    *mocks.Metrics
+		backstop   *mocks.TagBackstop
+		cursorPath string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		ghClient = new(mocks.GitHubClient)
+		publisher = new(mocks.TaskPublisher)
+		metrics = new(mocks.Metrics)
+		backstop = new(mocks.TagBackstop)
+		cursorPath = filepath.Join(GinkgoT().TempDir(), "cursor.json")
+
+		ghClient.ListReposReturns(
+			[]pkg.Repo{{Owner: "bborbe", Name: "docker-utils"}}, nil,
+		)
+		ghClient.GetMasterSHAReturns("sha1", nil)
+		ghClient.GetChangelogContentReturns([]byte("## Unreleased\n\n"), nil)
+		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{}, nil)
+	})
+
+	It("dispatches a tag once when two poll cycles overlap", func() {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var calls int32
+		var dispatches int32
+
+		backstop.PollStub = func(
+			_ context.Context,
+			_ pkg.Repo,
+			cursor pkg.BackstopCursor,
+		) (pkg.BackstopCursor, string, error) {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				close(entered)
+				<-release
+				atomic.AddInt32(&dispatches, 1)
+				return pkg.BackstopCursor{DispatchedTags: []string{"v1.2.3"}}, "v1.2.3", nil
+			}
+			for _, tag := range cursor.DispatchedTags {
+				if tag == "v1.2.3" {
+					return cursor, "", nil
+				}
+			}
+			atomic.AddInt32(&dispatches, 1)
+			return cursor, "v1.2.3", nil
+		}
+
+		w := pkg.NewWatcher(
+			ghClient, publisher, metrics, cursorPath, "bborbe",
+			filter.TaskCreationFilters{}, 0, backstop,
+		)
+
+		errCh := make(chan error, 2)
+		go func() {
+			errCh <- w.Poll(ctx, false, "")
+		}()
+		Eventually(entered).Should(BeClosed())
+
+		go func() {
+			errCh <- w.Poll(ctx, false, "")
+		}()
+		Consistently(backstop.PollCallCount, 100*time.Millisecond).Should(Equal(1))
+
+		close(release)
+
+		Eventually(errCh).Should(Receive(BeNil()))
+		Eventually(errCh).Should(Receive(BeNil()))
+
+		Expect(backstop.PollCallCount()).To(Equal(2))
+		Expect(atomic.LoadInt32(&dispatches)).To(Equal(int32(1)),
+			"the overlapping cycle must not dispatch the same tag a second time")
+		_, _, secondCursor := backstop.PollArgsForCall(1)
+		Expect(secondCursor.DispatchedTags).To(ContainElement("v1.2.3"),
+			"the waiting cycle must reload the cursor the first cycle saved")
 	})
 })
