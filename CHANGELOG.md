@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.20.0
 
 - fix: advance the repo's cursor only once the create-task result confirms the task file exists (record-after-success) — the watcher publishes each CreateTaskCommand with its own request id, records a pending SHA instead of `last_seen_master_sha`, and waits up to `RESULT_WAIT_TIMEOUT` (default 30s) for the result on `agent-task-v1-result`; a failed or missing result leaves the repo pending; the next poll first settles a late result and otherwise re-emits instead of skipping it as sha-unchanged, and a benign `ErrTaskAlreadyExists` failure counts as materialised
 - feat: read `BUILD_MAX_CONCURRENT` and pass it to `build.Deps.MaxConcurrent` so the per-tag build concurrency cap is configurable — an unset, non-numeric or non-positive value keeps the default of 3, so the default behaviour is unchanged
