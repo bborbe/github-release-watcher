@@ -9,7 +9,9 @@ import (
 	stderrors "errors"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/bborbe/cqrs/base"
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg/filter"
 	"github.com/golang/glog"
@@ -55,8 +57,41 @@ func NewWatcher(
 	quotaMinRemaining int,
 	backstop TagBackstop,
 ) Watcher {
+	return NewWatcherWithResultAwaiter(
+		ghClient,
+		publisher,
+		metrics,
+		cursorPath,
+		owner,
+		taskCreationFilter,
+		quotaMinRemaining,
+		backstop,
+		nil,
+		0,
+	)
+}
+
+// NewWatcherWithResultAwaiter is NewWatcher plus the CQRS result awaiter used
+// for record-after-success: the cursor advances only once the create-task
+// result confirms the task file exists. A nil awaiter keeps the legacy
+// behaviour (advance on publish) — the deployed watcher always wires one.
+func NewWatcherWithResultAwaiter(
+	ghClient GitHubClient,
+	publisher TaskPublisher,
+	metrics Metrics,
+	cursorPath string,
+	owner string,
+	taskCreationFilter filter.TaskCreationFilter,
+	quotaMinRemaining int,
+	backstop TagBackstop,
+	resultAwaiter PublishResultAwaiter,
+	resultWaitTimeout time.Duration,
+) Watcher {
 	if backstop == nil {
 		backstop = NoopTagBackstop{}
+	}
+	if resultWaitTimeout <= 0 {
+		resultWaitTimeout = defaultResultWaitTimeout
 	}
 	return &watcher{
 		ghClient:           ghClient,
@@ -67,8 +102,14 @@ func NewWatcher(
 		taskCreationFilter: taskCreationFilter,
 		quotaMinRemaining:  quotaMinRemaining,
 		backstop:           backstop,
+		resultAwaiter:      resultAwaiter,
+		resultWaitTimeout:  resultWaitTimeout,
 	}
 }
+
+// defaultResultWaitTimeout bounds how long one poll cycle waits for the
+// create-task results of the commands it just published.
+const defaultResultWaitTimeout = 30 * time.Second
 
 type watcher struct {
 	ghClient           GitHubClient
@@ -88,6 +129,12 @@ type watcher struct {
 	// overlapping cycles cannot both load the same pre-dispatch cursor and
 	// both dispatch the same tag.
 	pollMutex sync.Mutex
+	// resultAwaiter waits for the CQRS result of each published
+	// CreateTaskCommand so the cursor advances only once the task file exists
+	// (record-after-success). Nil keeps the legacy advance-on-publish path.
+	resultAwaiter PublishResultAwaiter
+	// resultWaitTimeout bounds one cycle's wait for publish results.
+	resultWaitTimeout time.Duration
 }
 
 // Poll implements Watcher. When skipSHAUnchanged is true the cycle filter
@@ -154,12 +201,13 @@ func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string)
 		)
 	}
 
-	abortReason := w.processRepos(ctx, cursorState, repos, cycleFilter, skipSHAUnchanged)
+	published, abortReason := w.processRepos(ctx, cursorState, repos, cycleFilter, skipSHAUnchanged)
 	if abortReason != "" {
 		w.metrics.IncPollCycle(abortReason)
 		// Do NOT save cursor on abort — next cycle resumes from same state.
 		return nil
 	}
+	w.awaitPublishResults(ctx, cursorState, published)
 
 	if err := SaveCursor(ctx, w.cursorPath, cursorState); err != nil {
 		// Per spec failure-modes: cursor save error post-publish is best-effort.
@@ -189,12 +237,13 @@ func (w *watcher) processRepos(
 	repos []Repo,
 	cycleFilter filter.TaskCreationFilter,
 	skipSHAUnchanged bool,
-) string {
+) (map[base.RequestID]string, string) {
+	published := make(map[base.RequestID]string)
 	for _, repo := range repos {
 		select {
 		case <-ctx.Done():
 			glog.V(2).Infof("poll cancelled during processRepos at repo=%s", repo.Key())
-			return ""
+			return published, ""
 		default:
 		}
 
@@ -206,7 +255,7 @@ func (w *watcher) processRepos(
 
 		release, abortReason, dropped := w.gatherRelease(ctx, repo)
 		if abortReason != "" {
-			return abortReason
+			return published, abortReason
 		}
 		if dropped {
 			continue
@@ -238,34 +287,44 @@ func (w *watcher) processRepos(
 			continue
 		}
 
-		if abortReason := w.publish(ctx, cursorState, release, skipSHAUnchanged); abortReason != "" {
-			return abortReason
+		requestID, abortReason := w.publish(ctx, cursorState, release, skipSHAUnchanged)
+		if abortReason != "" {
+			return published, abortReason
+		}
+		if requestID != "" {
+			published[requestID] = repo.Key()
 		}
 	}
-	return ""
+	return published, ""
 }
 
 // publish emits the task for a release that passed every filter and records
 // its head in the cursor. A from-commits release is judged on its commit range
 // first: here rather than earlier, because that is the only step that costs
-// extra GitHub calls. A non-empty return aborts the cycle.
+// extra GitHub calls. A non-empty abort return aborts the cycle.
+//
+// With a result awaiter configured the cursor is NOT advanced here: the head
+// SHA is recorded as PendingSHA and the cursor advances only once the
+// create-task result confirms the task file exists (record-after-success).
+// Without one the legacy advance-on-publish path runs.
 func (w *watcher) publish(
 	ctx context.Context,
 	cursorState *Cursor,
 	release Release,
 	force bool,
-) string {
+) (base.RequestID, string) {
 	key := release.Repo.Key()
 	var commitRange rangeResult
 	if release.FromCommits {
 		var abortReason string
 		commitRange, abortReason = w.checkCommitRange(ctx, cursorState, release, force)
 		if abortReason != "" || commitRange.reason != "" {
-			return abortReason
+			return "", abortReason
 		}
 	}
-	if !w.publisher.PublishCreate(ctx, release) {
-		return ""
+	requestID, ok := w.publisher.PublishCreate(ctx, release)
+	if !ok {
+		return "", ""
 	}
 	if release.FromCommits {
 		glog.V(2).Info(rangeEmittedMessage(
@@ -276,8 +335,76 @@ func (w *watcher) publish(
 	// already wrote LastBuiltTag into the same struct, and a fresh
 	// &RepoState{} here would silently erase it, making the backstop
 	// re-dispatch the same tag every cycle.
-	w.repoState(cursorState, key).LastSeenMasterSHA = release.HeadSHA
-	return ""
+	state := w.repoState(cursorState, key)
+	if w.resultAwaiter == nil {
+		state.LastSeenMasterSHA = release.HeadSHA
+		return requestID, ""
+	}
+	state.PendingSHA = release.HeadSHA
+	state.PendingRequestID = string(requestID)
+	return requestID, ""
+}
+
+// awaitPublishResults waits for the create-task results of the commands this
+// cycle published and advances the cursor for the repos whose task file now
+// exists. A repo whose result has not arrived, or whose create-task failed,
+// keeps its PendingSHA: LastSeenMasterSHA stays unset so the next poll
+// re-emits it instead of skipping the repo as sha-unchanged.
+func (w *watcher) awaitPublishResults(
+	ctx context.Context,
+	cursorState *Cursor,
+	published map[base.RequestID]string,
+) {
+	if len(published) == 0 || w.resultAwaiter == nil {
+		return
+	}
+	requestIDs := make([]base.RequestID, 0, len(published))
+	for requestID := range published {
+		requestIDs = append(requestIDs, requestID)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, w.resultWaitTimeout)
+	defer cancel()
+	results := w.resultAwaiter.Await(waitCtx, requestIDs)
+	for requestID, repoKey := range published {
+		result, ok := results[requestID]
+		if !ok {
+			glog.V(2).Infof(
+				"publish result pending repo=%s requestID=%s: next poll re-emits",
+				repoKey,
+				string(requestID),
+			)
+			continue
+		}
+		if !result.Success && !isTaskAlreadyExistsMessage(result.Message) {
+			glog.V(2).Infof(
+				"publish result failed repo=%s requestID=%s message=%q: next poll re-emits",
+				repoKey,
+				string(requestID),
+				result.Message,
+			)
+			continue
+		}
+		state := cursorState.Repos[repoKey]
+		if state == nil || state.PendingRequestID != string(requestID) {
+			continue
+		}
+		state.LastSeenMasterSHA = state.PendingSHA
+		state.PendingSHA = ""
+		state.PendingRequestID = ""
+		glog.V(2).Infof(
+			"publish result confirmed repo=%s sha=%s requestID=%s",
+			repoKey,
+			state.LastSeenMasterSHA,
+			string(requestID),
+		)
+	}
+}
+
+// isTaskAlreadyExistsMessage reports whether a create-task Failure result is
+// the controller's benign ErrTaskAlreadyExists — the task file already exists,
+// which is the same "the task materialised" signal as a Success result.
+func isTaskAlreadyExistsMessage(message string) bool {
+	return strings.Contains(message, "task file already exists at title path")
 }
 
 // checkCommitRange judges a from-commits release on its commit range. A

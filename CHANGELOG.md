@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- fix: advance the repo's cursor only once the create-task result confirms the task file exists (record-after-success) — the watcher publishes each CreateTaskCommand with its own request id, records a pending SHA instead of `last_seen_master_sha`, and waits up to `RESULT_WAIT_TIMEOUT` (default 30s) for the result on `agent-task-v1-result`; a failed or missing result leaves the repo pending so the next poll re-emits instead of skipping it as sha-unchanged, and a benign `ErrTaskAlreadyExists` failure counts as materialised
+
 ## v0.19.3
 
 - fix: serialise poll cycles per watcher so two overlapping cycles — the poll loop's immediate startup cycle and the command consumer's offset-triggered cycle — cannot both dispatch the same build tag; a waiting cycle reloads the cursor the first cycle saved

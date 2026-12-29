@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/bborbe/cqrs/base"
+)
+
+// PublishResultAwaiter waits for the CQRS result of a published CreateTaskCommand.
+// The watcher uses it to advance the repo's cursor only once the task file
+// exists (record-after-success) instead of on the Kafka send: a create-task
+// that fails in the controller must be re-emitted on the next poll, not
+// suppressed as sha-unchanged.
+type PublishResultAwaiter interface {
+	// Await blocks until a result arrives for each request id or ctx expires.
+	// It returns the results that arrived, keyed by request id.
+	Await(ctx context.Context, requestIDs []base.RequestID) map[base.RequestID]base.Result
+}
+
+// ResultCollector buffers CQRS results from the result topic and hands them to
+// Await callers. It implements base.ResultHandler so the result consumer can
+// feed it directly.
+//
+// Results may arrive before Await is called (a fast controller answers while
+// the poll cycle is still publishing the remaining repos), so Handle buffers
+// them; the buffer is pruned on every Handle to keep it bounded.
+type ResultCollector struct {
+	mu      sync.Mutex
+	waiters map[base.RequestID]chan base.Result
+	buffers map[base.RequestID]bufferedResult
+}
+
+type bufferedResult struct {
+	result     base.Result
+	receivedAt time.Time
+}
+
+// resultBufferTTL bounds how long an unclaimed result is kept. It is longer
+// than the watcher's result wait timeout so a result that arrives between two
+// Await calls is still delivered.
+const resultBufferTTL = 10 * time.Minute
+
+// NewResultCollector returns an empty ResultCollector.
+func NewResultCollector() *ResultCollector {
+	return &ResultCollector{
+		waiters: make(map[base.RequestID]chan base.Result),
+		buffers: make(map[base.RequestID]bufferedResult),
+	}
+}
+
+// HandleResult stores the result and delivers it to a waiting Await caller, if
+// any. It implements base.ResultHandler.
+func (c *ResultCollector) HandleResult(_ context.Context, result base.Result) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruneLocked(time.Now())
+	if ch, ok := c.waiters[result.RequestID]; ok {
+		delete(c.waiters, result.RequestID)
+		select {
+		case ch <- result:
+		default:
+		}
+		return nil
+	}
+	c.buffers[result.RequestID] = bufferedResult{result: result, receivedAt: time.Now()}
+	return nil
+}
+
+// Await blocks until each request id has a result or ctx is done, returning
+// the results that arrived. A result that arrived before Await was called is
+// returned immediately.
+func (c *ResultCollector) Await(
+	ctx context.Context,
+	requestIDs []base.RequestID,
+) map[base.RequestID]base.Result {
+	got := make(map[base.RequestID]base.Result, len(requestIDs))
+	chans := make(map[base.RequestID]chan base.Result, len(requestIDs))
+	c.mu.Lock()
+	for _, id := range requestIDs {
+		if buffered, ok := c.buffers[id]; ok {
+			delete(c.buffers, id)
+			got[id] = buffered.result
+			continue
+		}
+		ch := make(chan base.Result, 1)
+		c.waiters[id] = ch
+		chans[id] = ch
+	}
+	c.mu.Unlock()
+	for id, ch := range chans {
+		select {
+		case result := <-ch:
+			got[id] = result
+		case <-ctx.Done():
+			c.mu.Lock()
+			for remaining := range chans {
+				delete(c.waiters, remaining)
+			}
+			c.mu.Unlock()
+			return got
+		}
+	}
+	return got
+}
+
+// pruneLocked drops buffered results older than resultBufferTTL. The caller
+// holds c.mu.
+func (c *ResultCollector) pruneLocked(now time.Time) {
+	for id, buffered := range c.buffers {
+		if now.Sub(buffered.receivedAt) > resultBufferTTL {
+			delete(c.buffers, id)
+		}
+	}
+}

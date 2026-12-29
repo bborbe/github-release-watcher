@@ -8,27 +8,30 @@ import (
 	"context"
 	"sync"
 
+	"github.com/bborbe/cqrs/base"
 	"github.com/bborbe/github-release-watcher/pkg"
 )
 
 type TaskPublisher struct {
-	PublishCreateStub        func(context.Context, pkg.Release) bool
+	PublishCreateStub        func(context.Context, pkg.Release) (base.RequestID, bool)
 	publishCreateMutex       sync.RWMutex
 	publishCreateArgsForCall []struct {
 		arg1 context.Context
 		arg2 pkg.Release
 	}
 	publishCreateReturns struct {
-		result1 bool
+		result1 base.RequestID
+		result2 bool
 	}
 	publishCreateReturnsOnCall map[int]struct {
-		result1 bool
+		result1 base.RequestID
+		result2 bool
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *TaskPublisher) PublishCreate(arg1 context.Context, arg2 pkg.Release) bool {
+func (fake *TaskPublisher) PublishCreate(arg1 context.Context, arg2 pkg.Release) (base.RequestID, bool) {
 	fake.publishCreateMutex.Lock()
 	ret, specificReturn := fake.publishCreateReturnsOnCall[len(fake.publishCreateArgsForCall)]
 	fake.publishCreateArgsForCall = append(fake.publishCreateArgsForCall, struct {
@@ -43,9 +46,9 @@ func (fake *TaskPublisher) PublishCreate(arg1 context.Context, arg2 pkg.Release)
 		return stub(arg1, arg2)
 	}
 	if specificReturn {
-		return ret.result1
+		return ret.result1, ret.result2
 	}
-	return fakeReturns.result1
+	return fakeReturns.result1, fakeReturns.result2
 }
 
 func (fake *TaskPublisher) PublishCreateCallCount() int {
@@ -54,7 +57,7 @@ func (fake *TaskPublisher) PublishCreateCallCount() int {
 	return len(fake.publishCreateArgsForCall)
 }
 
-func (fake *TaskPublisher) PublishCreateCalls(stub func(context.Context, pkg.Release) bool) {
+func (fake *TaskPublisher) PublishCreateCalls(stub func(context.Context, pkg.Release) (base.RequestID, bool)) {
 	fake.publishCreateMutex.Lock()
 	defer fake.publishCreateMutex.Unlock()
 	fake.PublishCreateStub = stub
@@ -67,27 +70,30 @@ func (fake *TaskPublisher) PublishCreateArgsForCall(i int) (context.Context, pkg
 	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *TaskPublisher) PublishCreateReturns(result1 bool) {
+func (fake *TaskPublisher) PublishCreateReturns(result1 base.RequestID, result2 bool) {
 	fake.publishCreateMutex.Lock()
 	defer fake.publishCreateMutex.Unlock()
 	fake.PublishCreateStub = nil
 	fake.publishCreateReturns = struct {
-		result1 bool
-	}{result1}
+		result1 base.RequestID
+		result2 bool
+	}{result1, result2}
 }
 
-func (fake *TaskPublisher) PublishCreateReturnsOnCall(i int, result1 bool) {
+func (fake *TaskPublisher) PublishCreateReturnsOnCall(i int, result1 base.RequestID, result2 bool) {
 	fake.publishCreateMutex.Lock()
 	defer fake.publishCreateMutex.Unlock()
 	fake.PublishCreateStub = nil
 	if fake.publishCreateReturnsOnCall == nil {
 		fake.publishCreateReturnsOnCall = make(map[int]struct {
-			result1 bool
+			result1 base.RequestID
+			result2 bool
 		})
 	}
 	fake.publishCreateReturnsOnCall[i] = struct {
-		result1 bool
-	}{result1}
+		result1 base.RequestID
+		result2 bool
+	}{result1, result2}
 }
 
 func (fake *TaskPublisher) Invocations() map[string][][]interface{} {

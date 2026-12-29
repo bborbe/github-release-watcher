@@ -208,7 +208,7 @@ var _ = Describe("Poll with changelog: from-commits", func() {
 		DeferCleanup(os.RemoveAll, dir)
 		cursorPath = filepath.Join(dir, "cursor.json")
 		publisher = &mocks.TaskPublisher{}
-		publisher.PublishCreateReturns(true)
+		publisher.PublishCreateReturns("", true)
 		metrics = &mocks.Metrics{}
 		// The live state of bborbe/go-skeleton on 2026-12-22.
 		repo = &stubRepo{
@@ -285,7 +285,7 @@ var _ = Describe("Poll with changelog: from-commits", func() {
 	})
 
 	It("retries the publish when it failed", func() {
-		publisher.PublishCreateReturns(false)
+		publisher.PublishCreateReturns("", false)
 		poll(false, "")
 		poll(false, "")
 		Expect(publisher.PublishCreateCallCount()).To(Equal(2))

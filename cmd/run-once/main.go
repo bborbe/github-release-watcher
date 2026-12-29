@@ -11,9 +11,10 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"time"
 
-	task "github.com/bborbe/agent/command/task"
 	"github.com/bborbe/cqrs/base"
+	cdb "github.com/bborbe/cqrs/cdb"
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/auth"
@@ -69,7 +70,7 @@ type Application struct {
 // exactly so tests can substitute a mock-returning closure.
 type WatcherFactory func(
 	ghClient pkg.GitHubClient,
-	sender task.CreateCommandSender,
+	sender cdb.CommandObjectSender,
 	cursorPath string,
 	owner string,
 	taskCreationFilter filter.TaskCreationFilter,
@@ -78,6 +79,8 @@ type WatcherFactory func(
 	targetVault string,
 	quotaMinRemaining int,
 	dispatcher build.Dispatcher,
+	resultAwaiter pkg.PublishResultAwaiter,
+	resultWaitTimeout time.Duration,
 ) pkg.Watcher
 
 // ProducerFactory creates a Kafka sync producer. Matches
@@ -137,6 +140,14 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		metrics,
 	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
+
+	// Result consumer + collector: the watcher awaits the create-task result of
+	// each command it publishes so the cursor advances only once the task file
+	// exists (record-after-success).
+	resultCollector, stopResultConsumer := startResultConsumer(
+		ctx, a.KafkaBrokers, a.TopicPrefix,
+	)
+
 	w := a.CreateWatcher(
 		ghClient,
 		sender,
@@ -150,10 +161,42 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		// run-once is a local smoke test: no cluster, so no build dispatch and
 		// a no-op tag backstop.
 		nil,
+		resultCollector,
+		30*time.Second,
 	)
 
-	if err := w.Poll(ctx, false, ""); err != nil {
-		return errors.Wrap(ctx, err, "poll failed")
+	pollErr := w.Poll(ctx, false, "")
+	stopResultConsumer()
+	if pollErr != nil {
+		return errors.Wrap(ctx, pollErr, "poll failed")
 	}
 	return nil
+}
+
+// startResultConsumer starts the CQRS result consumer that feeds the watcher's
+// record-after-success awaiter and returns its collector plus a stop function
+// that shuts the consumer down and waits for it to finish.
+func startResultConsumer(
+	ctx context.Context,
+	brokers libkafka.Brokers,
+	topicPrefix base.TopicPrefix,
+) (*pkg.ResultCollector, func()) {
+	collector := pkg.NewResultCollector()
+	resultConsumer := factory.CreateResultConsumer(
+		libkafka.NewSaramaClientProviderNew(brokers),
+		pkg.NewMemDB(),
+		collector,
+		topicPrefix,
+	)
+	consumerCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- resultConsumer(consumerCtx)
+	}()
+	return collector, func() {
+		stop()
+		if err := <-done; err != nil {
+			glog.Warningf("run-once result consumer: %v", err)
+		}
+	}
 }

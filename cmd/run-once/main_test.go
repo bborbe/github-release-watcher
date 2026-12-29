@@ -16,7 +16,7 @@ import (
 
 	"github.com/IBM/sarama"
 	saramamocks "github.com/IBM/sarama/mocks"
-	task "github.com/bborbe/agent/command/task"
+	"github.com/bborbe/cqrs/cdb"
 	runonce "github.com/bborbe/github-release-watcher/cmd/run-once"
 	"github.com/bborbe/github-release-watcher/mocks"
 	"github.com/bborbe/github-release-watcher/pkg"
@@ -81,7 +81,7 @@ var _ = Describe("Run", func() {
 	watcherMockFactory := func() runonce.WatcherFactory {
 		return func(
 			_ pkg.GitHubClient,
-			_ task.CreateCommandSender,
+			_ cdb.CommandObjectSender,
 			_ string,
 			_ string,
 			_ filter.TaskCreationFilter,
@@ -90,6 +90,8 @@ var _ = Describe("Run", func() {
 			targetVault string,
 			_ int,
 			_ build.Dispatcher,
+			_ pkg.PublishResultAwaiter,
+			_ time.Duration,
 		) pkg.Watcher {
 			capturedTargetVault = targetVault
 			return watcherMock

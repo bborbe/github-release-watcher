@@ -73,6 +73,7 @@ type application struct {
 	WebhookSecret      string `required:"false" arg:"webhook-secret"       env:"WEBHOOK_SECRET"       usage:"GitHub webhook secret for HMAC verification of /webhook/github-release"                                                                                                              display:"length"`
 	WebhookMinInterval string `required:"false" arg:"webhook-min-interval" env:"WEBHOOK_MIN_INTERVAL" usage:"Min interval between webhook-triggered release-checks per repo (collapses push storms)"                                                                                                               default:"1m"`
 	QuotaMinRemaining  int    `required:"false" arg:"quota-min-remaining"  env:"QUOTA_MIN_REMAINING"  usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (graceful degradation — webhook scoped checks still run). 0 disables the gate."                  default:"2000"`
+	ResultWaitTimeout  string `required:"false" arg:"result-wait-timeout"  env:"RESULT_WAIT_TIMEOUT"  usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                                            default:"30s"`
 	TriggerHandler     http.Handler
 	WebhookHandler     http.Handler
 }
@@ -86,6 +87,10 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	webhookMinInterval, err := time.ParseDuration(a.WebhookMinInterval)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "parse webhook min interval %q", a.WebhookMinInterval)
+	}
+	resultWaitTimeout, err := time.ParseDuration(a.ResultWaitTimeout)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "parse result wait timeout %q", a.ResultWaitTimeout)
 	}
 
 	allowlist := filter.ParseRepoAllowlist(a.RepoAllowlist)
@@ -151,6 +156,19 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.InstallationID,
 	)
 
+	// Result consumer + collector: the watcher awaits the create-task result of
+	// each command it publishes so the cursor advances only once the task file
+	// exists (record-after-success).
+	saramaClientProvider := libkafka.NewSaramaClientProviderNew(a.KafkaBrokers)
+	db := pkg.NewMemDB()
+	resultCollector := pkg.NewResultCollector()
+	resultConsumer := factory.CreateResultConsumer(
+		saramaClientProvider,
+		db,
+		resultCollector,
+		a.TopicPrefix,
+	)
+
 	w := factory.CreateWatcher(
 		ghClient,
 		sender,
@@ -162,6 +180,8 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.TargetVault,
 		a.QuotaMinRemaining,
 		dispatcher,
+		resultCollector,
+		resultWaitTimeout,
 	)
 
 	poll := func(ctx context.Context) error {
@@ -196,7 +216,16 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		go func() {
 			serverDone <- a.createHTTPServer()(serverCtx)
 		}()
+		consumerCtx, stopConsumer := context.WithCancel(ctx)
+		consumerDone := make(chan error, 1)
+		go func() {
+			consumerDone <- resultConsumer(consumerCtx)
+		}()
 		pollErr := poll(ctx)
+		stopConsumer()
+		if err := <-consumerDone; err != nil {
+			glog.Warningf("run-once result consumer: %v", err)
+		}
 		stopServer()
 		if err := <-serverDone; err != nil {
 			glog.Warningf("run-once http server: %v", err)
@@ -240,8 +269,6 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	// session-scoped offset store — replays the request topic from OffsetOldest
 	// on pod restart; safe because the downstream CreateTaskCommand is idempotent
 	// via the derived task_id.
-	saramaClientProvider := libkafka.NewSaramaClientProviderNew(a.KafkaBrokers)
-	db := pkg.NewMemDB()
 	commandConsumer := factory.CreateCommandConsumer(
 		saramaClientProvider,
 		syncProducer,
@@ -256,11 +283,13 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.Stage, a.Owner, a.PollInterval, a.Listen, lib.GithubReleaserV1SchemaID,
 	)
 
-	// Order: poll → HTTP → command consumer (spec 067 AC 9: three run.Funcs).
+	// Order: poll → HTTP → command consumer (spec 067 AC 9: three run.Funcs),
+	// plus the result consumer that feeds the record-after-success awaiter.
 	return run.CancelOnFirstFinish(ctx,
 		a.pollLoop(poll, pollInterval),
 		a.createHTTPServer(),
 		commandConsumer,
+		resultConsumer,
 	)
 }
 

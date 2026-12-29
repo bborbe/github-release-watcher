@@ -83,7 +83,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 				}, nil
 			}
 
-			publisher.PublishCreateReturns(true)
+			publisher.PublishCreateReturns("", true)
 		})
 
 		It("Poll publishes one task per non-skipped repo and saves cursor", func() {
@@ -145,7 +145,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 				[]byte("## Unreleased\n\n- entry one\n\n## v1.7.7\n"),
 				nil,
 			)
-			publisher.PublishCreateReturns(true)
+			publisher.PublishCreateReturns("", true)
 		})
 
 		It("publishes a fork's release when AllowFork is true", func() {
@@ -312,7 +312,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 					},
 					nil,
 				)
-				publisher.PublishCreateReturns(true)
+				publisher.PublishCreateReturns("", true)
 			})
 
 			It(
@@ -431,7 +431,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 			)
 
 			// Simulate Kafka send failure — PublishCreate returns false
-			publisher.PublishCreateReturns(false)
+			publisher.PublishCreateReturns("", false)
 		})
 
 		It("Poll updates cursor only for repos that successfully publish", func() {
@@ -492,7 +492,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 						Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 					}, nil,
 				)
-				publisher.PublishCreateReturns(true)
+				publisher.PublishCreateReturns("", true)
 
 				// Pre-populate cursor so docker-utils' LastSeenMasterSHA == headSHA.
 				// The next cycle's SHAUnchangedFilter (when composed) skips this repo.
@@ -583,7 +583,7 @@ var _ = Describe("pkg.Watcher.Poll", func() {
 					Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 				}, nil,
 			)
-			publisher.PublishCreateReturns(true)
+			publisher.PublishCreateReturns("", true)
 
 			Expect(pkg.SaveCursor(ctx, cursorPath, &pkg.Cursor{
 				Repos: map[string]*pkg.RepoState{
@@ -669,7 +669,7 @@ var _ = Describe("pkg.Watcher.Poll with scope (webhook path)", func() {
 				Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 			}, nil
 		}
-		publisher.PublishCreateReturns(true)
+		publisher.PublishCreateReturns("", true)
 	})
 
 	AfterEach(func() {
@@ -785,7 +785,7 @@ var _ = Describe("pkg.Watcher.Poll quota gate", func() {
 		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{
 			Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 		}, nil)
-		publisher.PublishCreateReturns(true)
+		publisher.PublishCreateReturns("", true)
 
 		w := pkg.NewWatcher(
 			ghClient,
@@ -810,7 +810,7 @@ var _ = Describe("pkg.Watcher.Poll quota gate", func() {
 		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{
 			Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 		}, nil)
-		publisher.PublishCreateReturns(true)
+		publisher.PublishCreateReturns("", true)
 
 		w := pkg.NewWatcher(
 			ghClient,
@@ -840,7 +840,7 @@ var _ = Describe("pkg.Watcher.Poll quota gate", func() {
 		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{
 			Release: maintainerconfig.ReleaseConfig{AutoRelease: true},
 		}, nil)
-		publisher.PublishCreateReturns(true)
+		publisher.PublishCreateReturns("", true)
 
 		w := pkg.NewWatcher(
 			ghClient,
