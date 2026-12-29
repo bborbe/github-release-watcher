@@ -11,9 +11,10 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"time"
 
-	task "github.com/bborbe/agent/command/task"
 	"github.com/bborbe/cqrs/base"
+	cdb "github.com/bborbe/cqrs/cdb"
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/auth"
@@ -23,6 +24,7 @@ import (
 	libkafka "github.com/bborbe/kafka"
 	libsentry "github.com/bborbe/sentry"
 	"github.com/bborbe/service"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -61,6 +63,7 @@ type Application struct {
 	// (e.g. "develop" / "master"); independent of Stage. Empty means unprefixed topics.
 	TopicPrefix       base.TopicPrefix `required:"false" arg:"topic-prefix"        env:"TOPIC_PREFIX"        usage:"Kafka topic prefix for CQRS topic construction"`
 	QuotaMinRemaining int              `required:"false" arg:"quota-min-remaining" env:"QUOTA_MIN_REMAINING" usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (0 disables)."                                                                     default:"2000"`
+	ResultWaitTimeout string           `required:"false" arg:"result-wait-timeout" env:"RESULT_WAIT_TIMEOUT" usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                              default:"30s"`
 	CreateWatcher     WatcherFactory
 	CreateProducer    ProducerFactory
 }
@@ -69,7 +72,7 @@ type Application struct {
 // exactly so tests can substitute a mock-returning closure.
 type WatcherFactory func(
 	ghClient pkg.GitHubClient,
-	sender task.CreateCommandSender,
+	sender cdb.CommandObjectSender,
 	cursorPath string,
 	owner string,
 	taskCreationFilter filter.TaskCreationFilter,
@@ -78,6 +81,8 @@ type WatcherFactory func(
 	targetVault string,
 	quotaMinRemaining int,
 	dispatcher build.Dispatcher,
+	resultAwaiter pkg.PublishResultAwaiter,
+	resultWaitTimeout time.Duration,
 ) pkg.Watcher
 
 // ProducerFactory creates a Kafka sync producer. Matches
@@ -137,6 +142,18 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		metrics,
 	)
 	ghClient.SetCachePath(pkg.CachePathFor(a.CursorPath))
+
+	// Result consumer + collector: the watcher awaits the create-task result of
+	// each command it publishes so the cursor advances only once the task file
+	// exists (record-after-success).
+	resultCollector, stopResultConsumer := startResultConsumer(
+		ctx, a.KafkaBrokers, a.TopicPrefix,
+	)
+	resultWaitTimeout, err := parseResultWaitTimeout(ctx, a.ResultWaitTimeout)
+	if err != nil {
+		return err
+	}
+
 	w := a.CreateWatcher(
 		ghClient,
 		sender,
@@ -150,10 +167,54 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		// run-once is a local smoke test: no cluster, so no build dispatch and
 		// a no-op tag backstop.
 		nil,
+		resultCollector,
+		resultWaitTimeout,
 	)
 
-	if err := w.Poll(ctx, false, ""); err != nil {
-		return errors.Wrap(ctx, err, "poll failed")
+	pollErr := w.Poll(ctx, false, "")
+	stopResultConsumer()
+	if pollErr != nil {
+		return errors.Wrap(ctx, pollErr, "poll failed")
 	}
 	return nil
+}
+
+// parseResultWaitTimeout parses RESULT_WAIT_TIMEOUT, defaulting to 30s when empty.
+func parseResultWaitTimeout(ctx context.Context, value string) (time.Duration, error) {
+	if value == "" {
+		return 30 * time.Second, nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, errors.Wrapf(ctx, err, "parse result wait timeout %q", value)
+	}
+	return parsed, nil
+}
+
+// startResultConsumer starts the CQRS result consumer that feeds the watcher's
+// record-after-success awaiter and returns its collector plus a stop function
+// that shuts the consumer down and waits for it to finish.
+func startResultConsumer(
+	ctx context.Context,
+	brokers libkafka.Brokers,
+	topicPrefix base.TopicPrefix,
+) (pkg.ResultCollector, func()) {
+	collector := pkg.NewResultCollector(libtime.NewCurrentDateTime())
+	resultConsumer := factory.CreateResultConsumer(
+		libkafka.NewSaramaClientProviderNew(brokers),
+		pkg.NewMemDB(),
+		collector,
+		topicPrefix,
+	)
+	consumerCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- resultConsumer(consumerCtx)
+	}()
+	return collector, func() {
+		stop()
+		if err := <-done; err != nil {
+			glog.Warningf("run-once result consumer: %v", err)
+		}
+	}
 }

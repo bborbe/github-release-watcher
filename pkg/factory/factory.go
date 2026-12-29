@@ -9,7 +9,7 @@ import (
 	"context"
 	"time"
 
-	task "github.com/bborbe/agent/command/task"
+	agentlib "github.com/bborbe/agent"
 	"github.com/bborbe/cqrs/base"
 	"github.com/bborbe/cqrs/cdb"
 	cqrsiam "github.com/bborbe/cqrs/iam"
@@ -29,13 +29,34 @@ import (
 	lib "github.com/bborbe/maintainer"
 )
 
-// CreateKafkaSender constructs a typed create-task command sender backed by a Kafka sync producer.
+// CreateKafkaSender constructs the create-task command object sender backed by a
+// Kafka sync producer. The watcher's TaskPublisher builds the CreateTaskCommand
+// object itself so it controls the CQRS request id (for result correlation).
 func CreateKafkaSender(
 	syncProducer libkafka.SyncProducer,
 	topicPrefix base.TopicPrefix,
-) task.CreateCommandSender {
-	sender := cdb.NewCommandObjectSender(syncProducer, topicPrefix, log.DefaultSamplerFactory)
-	return task.NewCreateCommandSender(sender, "")
+) cdb.CommandObjectSender {
+	return cdb.NewCommandObjectSender(syncProducer, topicPrefix, log.DefaultSamplerFactory)
+}
+
+// CreateResultConsumer consumes the task result topic and feeds every result to
+// collector, which the watcher awaits to advance the cursor only once the
+// create-task result confirms the task file exists (record-after-success).
+func CreateResultConsumer(
+	saramaClientProvider libkafka.SaramaClientProvider,
+	db libkv.DB,
+	collector pkg.ResultCollector,
+	topicPrefix base.TopicPrefix,
+) run.Func {
+	return cdb.RunResultConsumerDefault(
+		saramaClientProvider,
+		db,
+		agentlib.TaskV1SchemaID,
+		topicPrefix,
+		base.ResultHandlerFunc(func(ctx context.Context, result base.Result) error {
+			return collector.HandleResult(ctx, result)
+		}),
+	)
 }
 
 // CreateStaticFilters builds the cycle-invariant filter chain (scope +
@@ -65,7 +86,7 @@ func CreateStaticFilters(allowlist []string) filter.TaskCreationFilter {
 // no-I/O-in-factory pattern.
 func CreateWatcher(
 	ghClient pkg.GitHubClient,
-	sender task.CreateCommandSender,
+	sender cdb.CommandObjectSender,
 	cursorPath string,
 	owner string,
 	taskCreationFilter filter.TaskCreationFilter,
@@ -74,13 +95,15 @@ func CreateWatcher(
 	targetVault string,
 	quotaMinRemaining int,
 	dispatcher build.Dispatcher,
+	resultAwaiter pkg.PublishResultAwaiter,
+	resultWaitTimeout time.Duration,
 ) pkg.Watcher {
 	publisher := pkg.NewTaskPublisher(
 		sender,
 		metrics,
 		pkg.TaskConfig{Stage: stage, TargetVault: targetVault},
 	)
-	return pkg.NewWatcher(
+	return pkg.NewWatcherWithResultAwaiter(
 		ghClient,
 		publisher,
 		metrics,
@@ -89,6 +112,8 @@ func CreateWatcher(
 		taskCreationFilter,
 		quotaMinRemaining,
 		pkg.NewTagBackstop(ghClient, dispatcher),
+		resultAwaiter,
+		resultWaitTimeout,
 	)
 }
 

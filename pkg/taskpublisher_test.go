@@ -10,21 +10,12 @@ import (
 	"strings"
 
 	task "github.com/bborbe/agent/command/task"
+	cdbmocks "github.com/bborbe/cqrs/mocks"
 	"github.com/bborbe/github-release-watcher/mocks"
 	"github.com/bborbe/github-release-watcher/pkg"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-type fakeCreateCommandSender struct {
-	sendErr      error
-	capturedCmds []task.CreateCommand
-}
-
-func (f *fakeCreateCommandSender) SendCommand(_ context.Context, cmd task.CreateCommand) error {
-	f.capturedCmds = append(f.capturedCmds, cmd)
-	return f.sendErr
-}
 
 var _ = Describe("pkg.BuildCreateCommand", func() {
 	It(
@@ -148,55 +139,67 @@ var _ = Describe("pkg.BuildCreateCommand", func() {
 })
 
 var _ = Describe("pkg.TaskPublisher", func() {
-	It("PublishCreate returns true and calls IncPublished(\"create\") on send success", func() {
-		fakeSender := &fakeCreateCommandSender{}
-		fakeMetrics := new(mocks.Metrics)
-		publisher := pkg.NewTaskPublisher(fakeSender, fakeMetrics, pkg.TaskConfig{Stage: "dev"})
+	It(
+		"PublishCreate returns the request id and true and calls IncPublished(\"create\") on send success",
+		func() {
+			fakeSender := new(cdbmocks.CDBCommandObjectSender)
+			fakeSender.SendCommandObjectReturns(nil)
+			fakeMetrics := new(mocks.Metrics)
+			publisher := pkg.NewTaskPublisher(fakeSender, fakeMetrics, pkg.TaskConfig{Stage: "dev"})
 
-		release := pkg.Release{
-			Repo: pkg.Repo{
-				Owner:         "bborbe",
-				Name:          "docker-utils",
-				DefaultBranch: "master",
-			},
-			HeadSHA:           "d630ef3526cfc57fbdccd9ba53c5c3a02945e407",
-			CurrentVersion:    "v1.7.7",
-			UnreleasedBullets: 5,
-			AutoRelease:       false,
-		}
+			release := pkg.Release{
+				Repo: pkg.Repo{
+					Owner:         "bborbe",
+					Name:          "docker-utils",
+					DefaultBranch: "master",
+				},
+				HeadSHA:           "d630ef3526cfc57fbdccd9ba53c5c3a02945e407",
+				CurrentVersion:    "v1.7.7",
+				UnreleasedBullets: 5,
+				AutoRelease:       false,
+			}
 
-		result := publisher.PublishCreate(context.Background(), release)
+			requestID, result := publisher.PublishCreate(context.Background(), release)
 
-		Expect(result).To(BeTrue())
-		Expect(fakeMetrics.IncPublishedCallCount()).To(Equal(1))
-		Expect(fakeMetrics.IncPublishedArgsForCall(0)).To(Equal("create"))
-		Expect(fakeSender.capturedCmds).To(HaveLen(1))
-		Expect(fakeSender.capturedCmds[0].Frontmatter["task_type"]).To(Equal("github-release"))
-	})
+			Expect(result).To(BeTrue())
+			Expect(requestID).NotTo(BeEmpty())
+			Expect(fakeMetrics.IncPublishedCallCount()).To(Equal(1))
+			Expect(fakeMetrics.IncPublishedArgsForCall(0)).To(Equal("create"))
+			Expect(fakeSender.SendCommandObjectCallCount()).To(Equal(1))
+			_, obj := fakeSender.SendCommandObjectArgsForCall(0)
+			Expect(obj.Command.RequestID).To(Equal(requestID))
+			var roundTripped task.CreateCommand
+			Expect(obj.Command.Data.MarshalInto(context.Background(), &roundTripped)).To(Succeed())
+			Expect(roundTripped.Frontmatter["task_type"]).To(Equal("github-release"))
+		},
+	)
 
-	It("PublishCreate returns false and calls IncPublished(\"error\") on send failure", func() {
-		fakeSender := &fakeCreateCommandSender{
-			sendErr: errors.New("kafka send failed"),
-		}
-		fakeMetrics := new(mocks.Metrics)
-		publisher := pkg.NewTaskPublisher(fakeSender, fakeMetrics, pkg.TaskConfig{Stage: "dev"})
+	It(
+		"PublishCreate returns an empty request id and false and calls IncPublished(\"error\") on send failure",
+		func() {
+			fakeSender := new(cdbmocks.CDBCommandObjectSender)
+			fakeSender.SendCommandObjectReturns(errors.New("kafka send failed"))
+			fakeMetrics := new(mocks.Metrics)
+			publisher := pkg.NewTaskPublisher(fakeSender, fakeMetrics, pkg.TaskConfig{Stage: "dev"})
 
-		release := pkg.Release{
-			Repo: pkg.Repo{
-				Owner:         "bborbe",
-				Name:          "docker-utils",
-				DefaultBranch: "master",
-			},
-			HeadSHA:           "d630ef3526cfc57fbdccd9ba53c5c3a02945e407",
-			CurrentVersion:    "v1.7.7",
-			UnreleasedBullets: 5,
-			AutoRelease:       false,
-		}
+			release := pkg.Release{
+				Repo: pkg.Repo{
+					Owner:         "bborbe",
+					Name:          "docker-utils",
+					DefaultBranch: "master",
+				},
+				HeadSHA:           "d630ef3526cfc57fbdccd9ba53c5c3a02945e407",
+				CurrentVersion:    "v1.7.7",
+				UnreleasedBullets: 5,
+				AutoRelease:       false,
+			}
 
-		result := publisher.PublishCreate(context.Background(), release)
+			requestID, result := publisher.PublishCreate(context.Background(), release)
 
-		Expect(result).To(BeFalse())
-		Expect(fakeMetrics.IncPublishedCallCount()).To(Equal(1))
-		Expect(fakeMetrics.IncPublishedArgsForCall(0)).To(Equal("error"))
-	})
+			Expect(result).To(BeFalse())
+			Expect(requestID).To(BeEmpty())
+			Expect(fakeMetrics.IncPublishedCallCount()).To(Equal(1))
+			Expect(fakeMetrics.IncPublishedArgsForCall(0)).To(Equal("error"))
+		},
+	)
 })

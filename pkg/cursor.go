@@ -67,6 +67,16 @@ type RepoState struct {
 	// separate from LastSeenMasterSHA, which means "a task was published". A
 	// range that could not be read is never recorded, so it is retried.
 	NoReleasableSHA string `json:"no_releasable_sha,omitempty"`
+	// PendingSHA is the head SHA of a CreateTaskCommand that was published but
+	// whose task file is not yet known to exist. While it is set,
+	// LastSeenMasterSHA is NOT advanced, so the repo is re-emitted on the next
+	// poll instead of being skipped as sha-unchanged. Cleared when the
+	// create-task result arrives (record-after-success).
+	PendingSHA string `json:"pending_sha,omitempty"`
+	// PendingRequestID is the CQRS request id of the published
+	// CreateTaskCommand; the result topic's result for this id tells the
+	// watcher whether the task file exists.
+	PendingRequestID string `json:"pending_request_id,omitempty"`
 }
 
 // LoadCursor reads cursor state from path.
