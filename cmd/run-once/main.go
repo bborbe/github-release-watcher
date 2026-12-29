@@ -63,6 +63,7 @@ type Application struct {
 	// (e.g. "develop" / "master"); independent of Stage. Empty means unprefixed topics.
 	TopicPrefix       base.TopicPrefix `required:"false" arg:"topic-prefix"        env:"TOPIC_PREFIX"        usage:"Kafka topic prefix for CQRS topic construction"`
 	QuotaMinRemaining int              `required:"false" arg:"quota-min-remaining" env:"QUOTA_MIN_REMAINING" usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (0 disables)."                                                                     default:"2000"`
+	ResultWaitTimeout string           `required:"false" arg:"result-wait-timeout" env:"RESULT_WAIT_TIMEOUT" usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                              default:"30s"`
 	CreateWatcher     WatcherFactory
 	CreateProducer    ProducerFactory
 }
@@ -148,6 +149,10 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 	resultCollector, stopResultConsumer := startResultConsumer(
 		ctx, a.KafkaBrokers, a.TopicPrefix,
 	)
+	resultWaitTimeout, err := parseResultWaitTimeout(ctx, a.ResultWaitTimeout)
+	if err != nil {
+		return err
+	}
 
 	w := a.CreateWatcher(
 		ghClient,
@@ -163,7 +168,7 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		// a no-op tag backstop.
 		nil,
 		resultCollector,
-		30*time.Second,
+		resultWaitTimeout,
 	)
 
 	pollErr := w.Poll(ctx, false, "")
@@ -172,6 +177,18 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 		return errors.Wrap(ctx, pollErr, "poll failed")
 	}
 	return nil
+}
+
+// parseResultWaitTimeout parses RESULT_WAIT_TIMEOUT, defaulting to 30s when empty.
+func parseResultWaitTimeout(ctx context.Context, value string) (time.Duration, error) {
+	if value == "" {
+		return 30 * time.Second, nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, errors.Wrapf(ctx, err, "parse result wait timeout %q", value)
+	}
+	return parsed, nil
 }
 
 // startResultConsumer starts the CQRS result consumer that feeds the watcher's

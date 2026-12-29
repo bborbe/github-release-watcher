@@ -109,13 +109,18 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 			Expect(state).NotTo(BeNil())
 			Expect(state.LastSeenMasterSHA).To(BeEmpty())
 			Expect(state.PendingSHA).To(Equal(headSHA))
-			Expect(state.PendingRequestID).To(Equal("req-failed"))
+			// The consumed failure request id is cleared so the next poll
+			// re-emits immediately instead of re-awaiting it for the timeout.
+			Expect(state.PendingRequestID).To(BeEmpty())
 
-			// Second poll at the same head SHA must re-emit, not skip.
+			// Second poll at the same head SHA must re-emit, not skip, and must
+			// not re-await the consumed failure request id.
 			Expect(w.Poll(ctx, false, "")).To(Succeed())
 			Expect(publisher.PublishCreateCallCount()).To(Equal(2))
 			_, secondRelease := publisher.PublishCreateArgsForCall(1)
 			Expect(secondRelease.HeadSHA).To(Equal(headSHA))
+			_, awaited := awaiter.AwaitArgsForCall(1)
+			Expect(awaited).To(ConsistOf(base.RequestID("req-ok")))
 
 			// The successful result advances the cursor and clears pending.
 			loaded, err = pkg.LoadCursor(ctx, cursorPath)

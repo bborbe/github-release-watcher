@@ -341,7 +341,10 @@ func (w *watcher) publish(
 	// &RepoState{} here would silently erase it, making the backstop
 	// re-dispatch the same tag every cycle.
 	state := w.repoState(cursorState, key)
-	if w.resultAwaiter == nil {
+	if w.resultAwaiter == nil || requestID == "" {
+		// No awaiter, or no request id to correlate a result with: fall back
+		// to the legacy advance-on-publish path so the repo is not left in an
+		// unsettleable pending state.
 		state.LastSeenMasterSHA = release.HeadSHA
 		return requestID, ""
 	}
@@ -381,6 +384,15 @@ func (w *watcher) awaitPublishResults(
 			continue
 		}
 		if !result.Success && !isTaskAlreadyExistsMessage(result.Message) {
+			// A terminal failure: the request id is consumed and no result will
+			// arrive for it again. Clear PendingRequestID so the next poll
+			// re-emits at once instead of re-awaiting the consumed id for the
+			// full result wait timeout. PendingSHA stays so the SHA filter does
+			// not suppress the repo.
+			if state := cursorState.Repos[repoKey]; state != nil &&
+				state.PendingRequestID == string(requestID) {
+				state.PendingRequestID = ""
+			}
 			glog.V(2).Infof(
 				"publish result failed repo=%s requestID=%s message=%q: next poll re-emits",
 				repoKey,
