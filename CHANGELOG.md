@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.19.3
 
 - fix: serialise poll cycles per watcher so two overlapping cycles — the poll loop's immediate startup cycle and the command consumer's offset-triggered cycle — cannot both dispatch the same build tag; a waiting cycle reloads the cursor the first cycle saved
 
