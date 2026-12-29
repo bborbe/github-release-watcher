@@ -309,25 +309,31 @@ func (w *watcher) skipNoReleasable(repoKey string) rangeResult {
 }
 
 // runBackstop lets the tag backstop recover a missed webhook delivery for one
-// repo, persisting the tag it handled so the next cycle stays silent.
+// repo, persisting the cursor it returns so the next cycle stays silent.
 func (w *watcher) runBackstop(ctx context.Context, repo Repo, cursorState *Cursor) {
 	// Read without creating: a repo with nothing to record must not gain a
 	// cursor entry, or the cursor grows to the whole fleet every cycle.
-	var lastBuilt string
-	if state := cursorState.Repos[repo.Key()]; state != nil {
-		lastBuilt = state.LastBuiltTag
+	state := cursorState.Repos[repo.Key()]
+	var cursor BackstopCursor
+	if state != nil {
+		cursor = BackstopCursor{
+			DispatchedTags: state.DispatchedTags,
+			LastBuiltTag:   state.LastBuiltTag,
+		}
 	}
-	tag, err := w.backstop.Poll(ctx, repo, lastBuilt)
+	next, tag, err := w.backstop.Poll(ctx, repo, cursor)
 	if err != nil {
 		// Best-effort: a backstop failure must not abort a cycle that is also
 		// doing the release scan. The next cycle retries.
 		glog.V(2).Infof("tag backstop failed repo=%s err=%v", repo.Key(), err)
 		return
 	}
-	if tag == "" {
+	if state == nil && tag == "" && len(next.DispatchedTags) == 0 && next.LastBuiltTag == "" {
 		return
 	}
-	w.repoState(cursorState, repo.Key()).LastBuiltTag = tag
+	state = w.repoState(cursorState, repo.Key())
+	state.DispatchedTags = next.DispatchedTags
+	state.LastBuiltTag = next.LastBuiltTag
 }
 
 // repoState returns the cursor entry for key, creating it on first use.

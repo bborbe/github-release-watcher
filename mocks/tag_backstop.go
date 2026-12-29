@@ -12,32 +12,34 @@ import (
 )
 
 type TagBackstop struct {
-	PollStub        func(context.Context, pkg.Repo, string) (string, error)
+	PollStub        func(context.Context, pkg.Repo, pkg.BackstopCursor) (pkg.BackstopCursor, string, error)
 	pollMutex       sync.RWMutex
 	pollArgsForCall []struct {
 		arg1 context.Context
 		arg2 pkg.Repo
-		arg3 string
+		arg3 pkg.BackstopCursor
 	}
 	pollReturns struct {
-		result1 string
-		result2 error
+		result1 pkg.BackstopCursor
+		result2 string
+		result3 error
 	}
 	pollReturnsOnCall map[int]struct {
-		result1 string
-		result2 error
+		result1 pkg.BackstopCursor
+		result2 string
+		result3 error
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *TagBackstop) Poll(arg1 context.Context, arg2 pkg.Repo, arg3 string) (string, error) {
+func (fake *TagBackstop) Poll(arg1 context.Context, arg2 pkg.Repo, arg3 pkg.BackstopCursor) (pkg.BackstopCursor, string, error) {
 	fake.pollMutex.Lock()
 	ret, specificReturn := fake.pollReturnsOnCall[len(fake.pollArgsForCall)]
 	fake.pollArgsForCall = append(fake.pollArgsForCall, struct {
 		arg1 context.Context
 		arg2 pkg.Repo
-		arg3 string
+		arg3 pkg.BackstopCursor
 	}{arg1, arg2, arg3})
 	stub := fake.PollStub
 	fakeReturns := fake.pollReturns
@@ -47,9 +49,9 @@ func (fake *TagBackstop) Poll(arg1 context.Context, arg2 pkg.Repo, arg3 string) 
 		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
-		return ret.result1, ret.result2
+		return ret.result1, ret.result2, ret.result3
 	}
-	return fakeReturns.result1, fakeReturns.result2
+	return fakeReturns.result1, fakeReturns.result2, fakeReturns.result3
 }
 
 func (fake *TagBackstop) PollCallCount() int {
@@ -58,43 +60,46 @@ func (fake *TagBackstop) PollCallCount() int {
 	return len(fake.pollArgsForCall)
 }
 
-func (fake *TagBackstop) PollCalls(stub func(context.Context, pkg.Repo, string) (string, error)) {
+func (fake *TagBackstop) PollCalls(stub func(context.Context, pkg.Repo, pkg.BackstopCursor) (pkg.BackstopCursor, string, error)) {
 	fake.pollMutex.Lock()
 	defer fake.pollMutex.Unlock()
 	fake.PollStub = stub
 }
 
-func (fake *TagBackstop) PollArgsForCall(i int) (context.Context, pkg.Repo, string) {
+func (fake *TagBackstop) PollArgsForCall(i int) (context.Context, pkg.Repo, pkg.BackstopCursor) {
 	fake.pollMutex.RLock()
 	defer fake.pollMutex.RUnlock()
 	argsForCall := fake.pollArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
-func (fake *TagBackstop) PollReturns(result1 string, result2 error) {
+func (fake *TagBackstop) PollReturns(result1 pkg.BackstopCursor, result2 string, result3 error) {
 	fake.pollMutex.Lock()
 	defer fake.pollMutex.Unlock()
 	fake.PollStub = nil
 	fake.pollReturns = struct {
-		result1 string
-		result2 error
-	}{result1, result2}
+		result1 pkg.BackstopCursor
+		result2 string
+		result3 error
+	}{result1, result2, result3}
 }
 
-func (fake *TagBackstop) PollReturnsOnCall(i int, result1 string, result2 error) {
+func (fake *TagBackstop) PollReturnsOnCall(i int, result1 pkg.BackstopCursor, result2 string, result3 error) {
 	fake.pollMutex.Lock()
 	defer fake.pollMutex.Unlock()
 	fake.PollStub = nil
 	if fake.pollReturnsOnCall == nil {
 		fake.pollReturnsOnCall = make(map[int]struct {
-			result1 string
-			result2 error
+			result1 pkg.BackstopCursor
+			result2 string
+			result3 error
 		})
 	}
 	fake.pollReturnsOnCall[i] = struct {
-		result1 string
-		result2 error
-	}{result1, result2}
+		result1 pkg.BackstopCursor
+		result2 string
+		result3 error
+	}{result1, result2, result3}
 }
 
 func (fake *TagBackstop) Invocations() map[string][][]interface{} {

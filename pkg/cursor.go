@@ -43,13 +43,19 @@ type Cursor struct {
 // RepoState is the cursor entry per repo.
 type RepoState struct {
 	LastSeenMasterSHA string `json:"last_seen_master_sha"`
-	// LastBuiltTag is the newest release tag the poll backstop has already
-	// dispatched a build for. It exists so the backstop stays silent on every
-	// cycle after the first: without it, each 10-minute pass would re-dispatch
-	// the same tag and inflate filter_skipped_total{reason="image_exists"} by
-	// one per repo per cycle, which reads as a problem and means nothing.
-	// Omitted when empty, so an existing cursor file loads unchanged.
+	// LastBuiltTag is the legacy single-tag cursor: the newest release tag the
+	// poll backstop had dispatched before the dispatched-tag set replaced it.
+	// It is read once to seed DispatchedTags and is no longer written. Omitted
+	// when empty, so an existing cursor file loads unchanged.
+	//
+	// Deprecated: use DispatchedTags.
 	LastBuiltTag string `json:"last_built_tag,omitempty"`
+	// DispatchedTags are the tag names the poll backstop has already
+	// dispatched a build for. The set — not a single newest tag — is what
+	// answers "has this tag been built?", so a tag tied on the same commit or
+	// cut on an older commit is dispatched when it is not in the set. Omitted
+	// when empty.
+	DispatchedTags []string `json:"dispatched_tags,omitempty"`
 	// NoReleasableSHA is the head SHA whose commit range held nothing to
 	// release. While the head stays there the range is not read again. It is
 	// separate from LastSeenMasterSHA, which means "a task was published". A

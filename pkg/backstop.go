@@ -15,6 +15,19 @@ import (
 
 //counterfeiter:generate -o ../mocks/tag_backstop.go --fake-name TagBackstop . TagBackstop
 
+// BackstopCursor is the per-repo cursor state the poll backstop owns: the tag
+// names it has already dispatched a build for, plus the legacy single-tag
+// field that is migrated into that set on the first cycle.
+type BackstopCursor struct {
+	// DispatchedTags are the tag names the backstop has already dispatched a
+	// build for. A tag in this set is never dispatched again.
+	DispatchedTags []string
+	// LastBuiltTag is the legacy single-tag cursor. It is read once: the first
+	// cycle seeds DispatchedTags with every page tag at or older than it and
+	// returns LastBuiltTag empty. Empty for any cursor already migrated.
+	LastBuiltTag string
+}
+
 // TagBackstop recovers a build whose tag-push webhook never arrived.
 //
 // It runs inside the existing poll cycle rather than as a second ticker beside
@@ -23,14 +36,15 @@ import (
 // cost — which is precisely what the design record prices option C as
 // ("Low-med … costs GitHub API quota").
 type TagBackstop interface {
-	// Poll dispatches a build for repo's newest tag when that tag has not been
-	// dispatched before. A tag need not carry a GitHub Release — the newest is
-	// chosen by committer epoch, not by the Releases API. lastBuiltTag is the
-	// cursor's record of the last tag this backstop handled. It returns the tag
-	// it handled, or "" when the tag was not settled — the caller persists a
-	// non-empty return so the next cycle stays silent.
+	// Poll dispatches a build for repo's newest tag that is not already in
+	// cursor.DispatchedTags. A tag need not carry a GitHub Release — the newest
+	// is chosen by committer epoch, not by the Releases API. It returns the
+	// cursor to persist and the tag it dispatched ("" when nothing was
+	// dispatched). The returned cursor is always safe to persist: it carries
+	// the migrated and page-pruned dispatched set even when nothing was
+	// dispatched.
 	//
-	// "" covers two distinct cases, and both must leave the cursor alone:
+	// "" covers two distinct cases, and both leave the dispatched set alone:
 	// nothing new to do, and a dispatch that skipped for a fault reason
 	// (unrendered_token, no_build_manifest, no_build_config,
 	// unknown_destination, registry_unreachable) or deferred for the build cap.
@@ -46,7 +60,7 @@ type TagBackstop interface {
 	// on every cycle — the exact silent dead path this type exists to remove,
 	// reintroduced by a lossy round-trip through a string. Passing the struct
 	// makes the mistake unrepresentable.
-	Poll(ctx context.Context, repo Repo, lastBuiltTag string) (string, error)
+	Poll(ctx context.Context, repo Repo, cursor BackstopCursor) (BackstopCursor, string, error)
 }
 
 // NewTagBackstop wires the backstop. A nil dispatcher yields a backstop that
@@ -64,8 +78,10 @@ func NewTagBackstop(ghClient GitHubClient, dispatcher build.Dispatcher) TagBacks
 type NoopTagBackstop struct{}
 
 // Poll implements TagBackstop and always reports nothing to do.
-func (NoopTagBackstop) Poll(context.Context, Repo, string) (string, error) {
-	return "", nil
+func (NoopTagBackstop) Poll(
+	_ context.Context, _ Repo, cursor BackstopCursor,
+) (BackstopCursor, string, error) {
+	return cursor, "", nil
 }
 
 type tagBackstop struct {
@@ -73,8 +89,100 @@ type tagBackstop struct {
 	dispatcher build.Dispatcher
 }
 
-func (b *tagBackstop) Poll(ctx context.Context, repo Repo, lastBuiltTag string) (string, error) {
-	tag, err := b.newestUnbuiltTag(ctx, repo, lastBuiltTag)
+func (b *tagBackstop) Poll(
+	ctx context.Context,
+	repo Repo,
+	cursor BackstopCursor,
+) (BackstopCursor, string, error) {
+	tags, err := b.ghClient.ListTags(ctx, repo)
+	if err != nil {
+		return cursor, "", errors.Wrapf(ctx, err, "resolve newest tag repo=%s", repo.Key())
+	}
+	if len(tags) == 0 {
+		return cursor, "", nil
+	}
+	dispatched := cursor.DispatchedTags
+	if len(dispatched) == 0 && cursor.LastBuiltTag != "" {
+		seeded, err := b.seedLegacyDispatched(ctx, repo, tags, cursor.LastBuiltTag)
+		if err != nil {
+			return cursor, "", err
+		}
+		dispatched = seeded
+		cursor.LastBuiltTag = ""
+	}
+	next := BackstopCursor{DispatchedTags: pruneToPage(dispatched, tags)}
+	tag, err := b.dispatchNewestUndispatched(ctx, repo, tags, next.DispatchedTags)
+	if err != nil {
+		return cursor, "", err
+	}
+	if tag != "" {
+		next.DispatchedTags = append(next.DispatchedTags, tag)
+	}
+	return next, tag, nil
+}
+
+// seedLegacyDispatched migrates the legacy single-tag cursor: every page tag
+// whose commit is at or older than lastBuiltTag is recorded as dispatched, so
+// the first cycle after the upgrade does not re-dispatch the page. A legacy
+// tag no longer on the page seeds nothing — the scan then dispatches the
+// newest tag, which is what the old cursor did in that case too.
+func (b *tagBackstop) seedLegacyDispatched(
+	ctx context.Context,
+	repo Repo,
+	tags []string,
+	lastBuiltTag string,
+) ([]string, error) {
+	if !slices.Contains(tags, lastBuiltTag) {
+		return nil, nil
+	}
+	lastEpoch, err := b.ghClient.GetCommitEpoch(ctx, repo, lastBuiltTag)
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "epoch last built tag=%s", lastBuiltTag)
+	}
+	seeded := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		select {
+		case <-ctx.Done():
+			return nil, errors.Wrapf(ctx, ctx.Err(), "seed tags cancelled")
+		default:
+		}
+		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
+		if err != nil {
+			return nil, errors.Wrapf(ctx, err, "epoch legacy seed tag=%s", tag)
+		}
+		if epoch <= lastEpoch {
+			seeded = append(seeded, tag)
+		}
+	}
+	return seeded, nil
+}
+
+// pruneToPage drops dispatched tags that are no longer on the scanned page.
+// They can never be dispatched again (the backstop scans one page), so keeping
+// them would only grow the cursor.
+func pruneToPage(dispatched []string, tags []string) []string {
+	if len(dispatched) == 0 {
+		return nil
+	}
+	kept := make([]string, 0, len(dispatched))
+	for _, tag := range dispatched {
+		if slices.Contains(tags, tag) {
+			kept = append(kept, tag)
+		}
+	}
+	return kept
+}
+
+// dispatchNewestUndispatched resolves the newest undispatched tag and
+// dispatches a build for it. It returns the tag it handled, or "" when there
+// was nothing to dispatch or the dispatch was not settled.
+func (b *tagBackstop) dispatchNewestUndispatched(
+	ctx context.Context,
+	repo Repo,
+	tags []string,
+	dispatched []string,
+) (string, error) {
+	tag, err := b.newestUndispatchedTag(ctx, repo, tags, dispatched)
 	if err != nil {
 		return "", errors.Wrapf(ctx, err, "resolve newest tag repo=%s", repo.Key())
 	}
@@ -96,9 +204,10 @@ func (b *tagBackstop) Poll(ctx context.Context, repo Repo, lastBuiltTag string) 
 	}
 	if !result.Handled() {
 		// A skip that is not "handled" means the tag should have built and did
-		// not. Returning "" leaves the cursor alone so the next cycle retries;
-		// logging it as handled is what made a skipped tag indistinguishable
-		// from a built one and lost six releases on agent-sentry-issue-analyzer.
+		// not. Returning "" leaves the dispatched set alone so the next cycle
+		// retries; logging it as handled is what made a skipped tag
+		// indistinguishable from a built one and lost six releases on
+		// agent-sentry-issue-analyzer.
 		//
 		// Deliberately loud, not deduped: a fault skip is an operator-actionable
 		// state, and it repeats every cycle until someone fixes the manifest or
@@ -116,77 +225,31 @@ func (b *tagBackstop) Poll(ctx context.Context, repo Repo, lastBuiltTag string) 
 	return tag, nil
 }
 
-// newestUnbuiltTag returns the tag to dispatch, or "" when nothing is at least
-// as new as lastBuiltTag.
+// newestUndispatchedTag returns the tag with the greatest committer epoch that
+// is not already in dispatched, or "" when every page tag is dispatched.
 //
 // The ordering rule is the whole decision here. GitHub returns ListTags
-// newest-first in practice but guarantees nothing, so the first entry is a
-// candidate, not an answer: its committer epoch must match or beat
-// lastBuiltTag's, and when it does not, the rest of the page is scanned. Semver sorting is
-// deliberately NOT used — it drops non-semver tags (this fleet carries
-// "probe-version") and ranks a prerelease below its own release, so a re-cut
-// vX.Y.Z-rc1 would sort under vX.Y.Z and never dispatch.
-func (b *tagBackstop) newestUnbuiltTag(
+// newest-first in practice but guarantees nothing, so the first undispatched
+// entry is a candidate, not an answer: the scan takes the maximum epoch across
+// the page. Semver sorting is deliberately NOT used — it drops non-semver tags
+// (this fleet carries "probe-version") and ranks a prerelease below its own
+// release, so a re-cut vX.Y.Z-rc1 would sort under vX.Y.Z and never dispatch.
+//
+// Two tags on one commit share an epoch: the first in list order is dispatched
+// this cycle and the second is the max-epoch undispatched tag on the next,
+// because only the dispatched tag is added to the set. A tag on a commit older
+// than the rest of the page is a candidate like any other — the set, not an
+// epoch baseline, decides what is already done.
+//
+// Steady-state cost is zero epoch calls: membership is checked before any
+// GetCommitEpoch call, so a page whose every tag is dispatched returns without
+// touching the API.
+func (b *tagBackstop) newestUndispatchedTag(
 	ctx context.Context,
 	repo Repo,
-	lastBuiltTag string,
+	tags []string,
+	dispatched []string,
 ) (string, error) {
-	tags, err := b.ghClient.ListTags(ctx, repo)
-	if err != nil {
-		return "", err
-	}
-	if len(tags) == 0 {
-		return "", nil
-	}
-	candidate := tags[0]
-	if candidate == lastBuiltTag {
-		// Already handled. Silent on purpose: this is the steady state for
-		// every repo on every cycle, and logging it would bury the one cycle
-		// where the backstop actually fired.
-		//
-		// This shortcut ASSUMES the first entry is the newest, which is the one
-		// assumption the scan below exists to defend against — and it is the
-		// price of the one-call steady state. Verifying it would mean an epoch
-		// call per entry on every cycle forever. The assumption is sound in
-		// practice (GitHub returns tags newest-first) and the failure it would
-		// hide — a newer tag sitting deeper while the cursor happens to be
-		// first — needs the API to reorder, which no observed response has done.
-		return "", nil
-	}
-	// -1 means "no baseline": either a cold cursor, or one naming a tag that is
-	// no longer on the page (deleted, rewound, or pushed past entry 100). Every
-	// real epoch is >= 0, so the scan below then simply takes the newest entry —
-	// which is what self-heals the cursor. Resolving a baseline here instead of
-	// trusting tags[0] is a one-time cost on a path that runs once, not the
-	// per-cycle cost the index-0 shortcut exists to avoid.
-	lastEpoch := int64(-1)
-	if lastBuiltTag != "" && slices.Contains(tags, lastBuiltTag) {
-		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, lastBuiltTag)
-		if err != nil {
-			return "", errors.Wrapf(ctx, err, "epoch last built tag=%s", lastBuiltTag)
-		}
-		lastEpoch = epoch
-	}
-	// Pick the MAXIMUM epoch on the page, not merely the first entry that beats
-	// the cursor. Trusting the first entry here would reintroduce the very
-	// assumption this function exists to defend against: on a partially
-	// reordered page the first at-least-as-new tag would be dispatched, the
-	// cursor would advance to it, and the genuinely newest tag deeper in the
-	// page would then be masked by the index-0 shortcut on every later cycle.
-	//
-	// >= rather than >: a NEW tag name on an already-built commit still needs a
-	// build. The image is keyed by tag name, so a re-tag of the same commit
-	// (v1.2.4 on v1.2.3's commit) has no image yet, and a strict > would drop
-	// it silently — the same class of missed tag this backstop exists to
-	// recover. Dispatching it also advances the cursor, so the tie does not
-	// become a repeated-scan steady state.
-	//
-	// Cost: bounded at one page (100 entries), one GetCommitEpoch per entry. The
-	// index-0 shortcut above keeps it off the common path, but it is NOT
-	// strictly a dispatch-only path: a tag whose commit predates the cursor (a
-	// probe tag cut on an old commit) leaves `best` empty and re-runs the scan
-	// every cycle until it leaves the page. That case logs below so the cost is
-	// visible rather than silent.
 	best := ""
 	var bestEpoch int64
 	for _, tag := range tags {
@@ -195,26 +258,16 @@ func (b *tagBackstop) newestUnbuiltTag(
 			return "", errors.Wrapf(ctx, ctx.Err(), "scan tags cancelled")
 		default:
 		}
-		if tag == lastBuiltTag {
+		if slices.Contains(dispatched, tag) {
 			continue
 		}
 		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
 		if err != nil {
 			return "", errors.Wrapf(ctx, err, "epoch candidate tag=%s", tag)
 		}
-		if epoch >= lastEpoch && (best == "" || epoch > bestEpoch) {
+		if best == "" || epoch > bestEpoch {
 			best, bestEpoch = tag, epoch
 		}
-	}
-	if best == "" {
-		// Nothing on the page is at-or-newer than the cursor. Reached when a tag
-		// exists whose commit predates the cursor (a probe tag cut on an old
-		// commit), and it re-runs every cycle until that tag leaves the page —
-		// logged so the cost is visible rather than silent.
-		glog.V(2).Infof(
-			"github-release-watcher backstop scanned %d tags repo=%s and found none newer than %s",
-			len(tags), repo.Key(), lastBuiltTag,
-		)
 	}
 	return best, nil
 }
