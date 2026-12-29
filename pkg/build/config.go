@@ -7,6 +7,8 @@ package build
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
+	"strings"
 
 	"github.com/bborbe/errors"
 )
@@ -109,6 +111,17 @@ var ErrBuildCapReached = stderrors.New("build concurrency cap reached")
 // BUILD_MAX_CONCURRENT default so both entry points queue against the same
 // number.
 const DefaultMaxConcurrentBuilds = 3
+
+// ParseMaxConcurrent parses a BUILD_MAX_CONCURRENT value. An empty, non-numeric
+// or non-positive value falls back to DefaultMaxConcurrentBuilds, so an unset
+// or mistyped env keeps the default limit instead of failing startup.
+func ParseMaxConcurrent(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return DefaultMaxConcurrentBuilds
+	}
+	return n
+}
 
 // DefaultPushSecret mirrors the reference renderer's BUILD_PUSH_SECRET default
 // (`hack/build-cluster.sh` requires the value; the Makefile defaults it).

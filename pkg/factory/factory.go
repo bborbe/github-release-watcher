@@ -191,6 +191,7 @@ func CreateBuildDispatcher(
 	metrics pkg.Metrics,
 	appID int64,
 	installationID int64,
+	maxConcurrent int,
 ) build.Dispatcher {
 	return build.NewDispatcher(build.Deps{
 		Manifests:            pkg.NewBuildManifestLoader(ghClient),
@@ -204,6 +205,7 @@ func CreateBuildDispatcher(
 		Files:                pkg.NewBuildFileFetcher(ghClient),
 		GitAppID:             appID,
 		GitAppInstallationID: installationID,
+		MaxConcurrent:        maxConcurrent,
 	})
 }
 
