@@ -20,25 +20,6 @@ import (
 	"github.com/bborbe/maintainer/maintainerconfig"
 )
 
-// fakeResultAwaiter returns the results registered for each request id and
-// records what was awaited.
-type fakeResultAwaiter struct {
-	results map[base.RequestID]base.Result
-}
-
-func (f *fakeResultAwaiter) Await(
-	_ context.Context,
-	requestIDs []base.RequestID,
-) map[base.RequestID]base.Result {
-	out := make(map[base.RequestID]base.Result, len(requestIDs))
-	for _, id := range requestIDs {
-		if result, ok := f.results[id]; ok {
-			out[id] = result
-		}
-	}
-	return out
-}
-
 var _ = Describe("pkg.Watcher record-after-success", func() {
 	const headSHA = "d630ef3526cfc57fbdccd9ba53c5c3a02945e407"
 
@@ -47,7 +28,7 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 		ghClient      *mocks.GitHubClient
 		publisher     *mocks.TaskPublisher
 		metrics       *mocks.Metrics
-		awaiter       *fakeResultAwaiter
+		awaiter       *mocks.PublishResultAwaiter
 		cursorPath    string
 		tmpDir        string
 		staticFilters filter.TaskCreationFilter
@@ -63,7 +44,7 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 		ghClient = &mocks.GitHubClient{}
 		publisher = &mocks.TaskPublisher{}
 		metrics = &mocks.Metrics{}
-		awaiter = &fakeResultAwaiter{results: map[base.RequestID]base.Result{}}
+		awaiter = &mocks.PublishResultAwaiter{}
 
 		staticFilters = filter.TaskCreationFilters{
 			filter.NewRepoAllowlistFilter(nil),
@@ -106,15 +87,17 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 		func() {
 			publisher.PublishCreateReturnsOnCall(0, "req-failed", true)
 			publisher.PublishCreateReturnsOnCall(1, "req-ok", true)
-			awaiter.results["req-failed"] = base.Result{
-				RequestID: "req-failed",
-				Success:   false,
-				Message:   "create-task failed: unexpected status 502",
-			}
-			awaiter.results["req-ok"] = base.Result{
-				RequestID: "req-ok",
-				Success:   true,
-			}
+			awaiter.AwaitReturns(map[base.RequestID]base.Result{
+				"req-failed": {
+					RequestID: "req-failed",
+					Success:   false,
+					Message:   "create-task failed: unexpected status 502",
+				},
+				"req-ok": {
+					RequestID: "req-ok",
+					Success:   true,
+				},
+			})
 
 			w := newWatcher()
 			Expect(w.Poll(ctx, false, "")).To(Succeed())
@@ -150,7 +133,9 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 
 	It("advances the cursor on a success result and skips the next poll", func() {
 		publisher.PublishCreateReturns("req-ok", true)
-		awaiter.results["req-ok"] = base.Result{RequestID: "req-ok", Success: true}
+		awaiter.AwaitReturns(map[base.RequestID]base.Result{
+			"req-ok": {RequestID: "req-ok", Success: true},
+		})
 
 		w := newWatcher()
 		Expect(w.Poll(ctx, false, "")).To(Succeed())
@@ -171,7 +156,9 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 		func() {
 			publisher.PublishCreateReturnsOnCall(0, "req-missing", true)
 			publisher.PublishCreateReturnsOnCall(1, "req-ok", true)
-			awaiter.results["req-ok"] = base.Result{RequestID: "req-ok", Success: true}
+			awaiter.AwaitReturns(map[base.RequestID]base.Result{
+				"req-ok": {RequestID: "req-ok", Success: true},
+			})
 
 			w := newWatcher()
 			Expect(w.Poll(ctx, false, "")).To(Succeed())
@@ -196,11 +183,13 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 		"treats the controller's benign ErrTaskAlreadyExists failure as success (task file exists)",
 		func() {
 			publisher.PublishCreateReturns("req-exists", true)
-			awaiter.results["req-exists"] = base.Result{
-				RequestID: "req-exists",
-				Success:   false,
-				Message:   `title "Release bborbe-docker-utils d630ef3" occupied for task abc: task file already exists at title path`,
-			}
+			awaiter.AwaitReturns(map[base.RequestID]base.Result{
+				"req-exists": {
+					RequestID: "req-exists",
+					Success:   false,
+					Message:   `title "Release bborbe-docker-utils d630ef3" occupied for task abc: task file already exists at title path`,
+				},
+			})
 
 			w := newWatcher()
 			Expect(w.Poll(ctx, false, "")).To(Succeed())

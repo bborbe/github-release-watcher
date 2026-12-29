@@ -13,6 +13,8 @@ import (
 	libtime "github.com/bborbe/time"
 )
 
+//counterfeiter:generate -o ../mocks/publish_result_awaiter.go --fake-name PublishResultAwaiter . PublishResultAwaiter
+
 // PublishResultAwaiter waits for the CQRS result of a published CreateTaskCommand.
 // The watcher uses it to advance the repo's cursor only once the task file
 // exists (record-after-success) instead of on the Kafka send: a create-task
@@ -23,6 +25,8 @@ type PublishResultAwaiter interface {
 	// It returns the results that arrived, keyed by request id.
 	Await(ctx context.Context, requestIDs []base.RequestID) map[base.RequestID]base.Result
 }
+
+//counterfeiter:generate -o ../mocks/result_collector.go --fake-name ResultCollector . ResultCollector
 
 // ResultCollector buffers CQRS results from the result topic and hands them to
 // Await callers. It implements base.ResultHandler so the result consumer can
@@ -113,6 +117,18 @@ func (c *resultCollector) Await(
 				delete(c.waiters, remaining)
 			}
 			c.mu.Unlock()
+			// Drain results already delivered into the waiter channels so a
+			// success that raced the deadline is not lost.
+			for remainingID, remainingCh := range chans {
+				if _, ok := got[remainingID]; ok {
+					continue
+				}
+				select {
+				case result := <-remainingCh:
+					got[remainingID] = result
+				default:
+				}
+			}
 			return got
 		}
 	}
