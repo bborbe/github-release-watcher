@@ -34,8 +34,8 @@ func CachePathFor(cursorPath string) string {
 //   - No PR-update-time scan (no upstream "since" filter for repo head moves).
 //   - Per-repo map mirrors watcher/github-build's shape.
 //
-// Concurrency: not safe for concurrent use. The Watcher loads at poll start
-// and saves at poll end (single goroutine).
+// Concurrency: Poll access is serialised per watcher instance by pollMutex;
+// Cursor itself is still not safe for concurrent use.
 type Cursor struct {
 	Repos map[string]*RepoState `json:"repos"` // key: "owner/repo"
 }
