@@ -330,6 +330,7 @@ func (w *watcher) runBackstop(ctx context.Context, repo Repo, cursorState *Curso
 		cursor = BackstopCursor{
 			DispatchedTags: state.DispatchedTags,
 			LastBuiltTag:   state.LastBuiltTag,
+			FloorEpoch:     state.FloorEpoch,
 		}
 	}
 	next, tag, err := w.backstop.Poll(ctx, repo, cursor)
@@ -339,12 +340,14 @@ func (w *watcher) runBackstop(ctx context.Context, repo Repo, cursorState *Curso
 		glog.V(2).Infof("tag backstop failed repo=%s err=%v", repo.Key(), err)
 		return
 	}
-	if state == nil && tag == "" && len(next.DispatchedTags) == 0 && next.LastBuiltTag == "" {
+	if state == nil && tag == "" && len(next.DispatchedTags) == 0 &&
+		next.LastBuiltTag == "" && next.FloorEpoch == 0 {
 		return
 	}
 	state = w.repoState(cursorState, repo.Key())
 	state.DispatchedTags = next.DispatchedTags
 	state.LastBuiltTag = next.LastBuiltTag
+	state.FloorEpoch = next.FloorEpoch
 }
 
 // repoState returns the cursor entry for key, creating it on first use.

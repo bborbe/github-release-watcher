@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 - feat: read `BUILD_MAX_CONCURRENT` and pass it to `build.Deps.MaxConcurrent` so the per-tag build concurrency cap is configurable — an unset, non-numeric or non-positive value keeps the default of 3, so the default behaviour is unchanged
+- fix: the poll backstop records a floor in the cursor (the newest tag's committer epoch at the first seeding) and, on any cursor without one — cold, legacy `LastBuiltTag`, or already half-way through a walk — seeds every page tag older than the newest as dispatched, so it can dispatch at most the newest tag; a restored cursor can no longer rebuild every tag since its legacy baseline one per cycle. The dispatched set still decides candidates: a tag tied with the floor or a backported tag cut later on an older commit is still built
 
 ## v0.19.3
 
