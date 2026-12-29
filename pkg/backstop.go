@@ -102,8 +102,8 @@ func (b *tagBackstop) Poll(
 		return cursor, "", nil
 	}
 	dispatched := cursor.DispatchedTags
-	if len(dispatched) == 0 && cursor.LastBuiltTag != "" {
-		seeded, err := b.seedLegacyDispatched(ctx, repo, tags, cursor.LastBuiltTag)
+	if len(dispatched) == 0 {
+		seeded, err := b.seedDispatched(ctx, repo, tags, cursor.LastBuiltTag)
 		if err != nil {
 			return cursor, "", err
 		}
@@ -121,24 +121,44 @@ func (b *tagBackstop) Poll(
 	return next, tag, nil
 }
 
-// seedLegacyDispatched migrates the legacy single-tag cursor: every page tag
-// whose commit is at or older than lastBuiltTag is recorded as dispatched, so
-// the first cycle after the upgrade does not re-dispatch the page. A legacy
-// tag no longer on the page seeds nothing — the scan then dispatches the
-// newest tag, which is what the old cursor did in that case too.
-func (b *tagBackstop) seedLegacyDispatched(
+// seedDispatched computes the initial dispatched set when the cursor carries
+// no dispatched tags yet.
+//
+// With a legacy single-tag cursor whose tag is still on the page, every page
+// tag at or older than it is recorded as dispatched — the legacy cursor's
+// "everything up to here is done" meaning, so the first cycle after the
+// upgrade does not re-dispatch the page.
+//
+// With no usable baseline (a cold cursor, or a legacy tag no longer on the
+// page), every page tag on a commit strictly older than the newest tag is
+// recorded as dispatched: a repo with no backstop history must not backfill
+// its whole page across successive cycles. Tags tied with the newest share its
+// epoch and are not seeded, so a tied pair is still both dispatched.
+func (b *tagBackstop) seedDispatched(
 	ctx context.Context,
 	repo Repo,
 	tags []string,
 	lastBuiltTag string,
 ) ([]string, error) {
-	if !slices.Contains(tags, lastBuiltTag) {
-		return nil, nil
+	if lastBuiltTag != "" && slices.Contains(tags, lastBuiltTag) {
+		lastEpoch, err := b.ghClient.GetCommitEpoch(ctx, repo, lastBuiltTag)
+		if err != nil {
+			return nil, errors.Wrapf(ctx, err, "epoch last built tag=%s", lastBuiltTag)
+		}
+		return b.seedWhere(ctx, repo, tags, func(epoch int64) bool {
+			return epoch <= lastEpoch
+		})
 	}
-	lastEpoch, err := b.ghClient.GetCommitEpoch(ctx, repo, lastBuiltTag)
-	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "epoch last built tag=%s", lastBuiltTag)
-	}
+	return b.seedOlderThanNewest(ctx, repo, tags)
+}
+
+// seedWhere resolves every page tag's epoch and returns the tags matching keep.
+func (b *tagBackstop) seedWhere(
+	ctx context.Context,
+	repo Repo,
+	tags []string,
+	keep func(epoch int64) bool,
+) ([]string, error) {
 	seeded := make([]string, 0, len(tags))
 	for _, tag := range tags {
 		select {
@@ -148,9 +168,42 @@ func (b *tagBackstop) seedLegacyDispatched(
 		}
 		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
 		if err != nil {
-			return nil, errors.Wrapf(ctx, err, "epoch legacy seed tag=%s", tag)
+			return nil, errors.Wrapf(ctx, err, "epoch seed tag=%s", tag)
 		}
-		if epoch <= lastEpoch {
+		if keep(epoch) {
+			seeded = append(seeded, tag)
+		}
+	}
+	return seeded, nil
+}
+
+// seedOlderThanNewest seeds every page tag on a commit strictly older than
+// the newest tag on the page.
+func (b *tagBackstop) seedOlderThanNewest(
+	ctx context.Context,
+	repo Repo,
+	tags []string,
+) ([]string, error) {
+	epochs := make(map[string]int64, len(tags))
+	newestEpoch := int64(-1)
+	for _, tag := range tags {
+		select {
+		case <-ctx.Done():
+			return nil, errors.Wrapf(ctx, ctx.Err(), "seed tags cancelled")
+		default:
+		}
+		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
+		if err != nil {
+			return nil, errors.Wrapf(ctx, err, "epoch seed tag=%s", tag)
+		}
+		epochs[tag] = epoch
+		if epoch > newestEpoch {
+			newestEpoch = epoch
+		}
+	}
+	seeded := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if epochs[tag] < newestEpoch {
 			seeded = append(seeded, tag)
 		}
 	}

@@ -63,7 +63,8 @@ var _ = Describe("TagBackstop", func() {
 		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.2.3"))
-		Expect(next.DispatchedTags).To(Equal([]string{"v1.2.3"}))
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2"),
+			"the older page tags are seeded on a cold cursor, not backfilled later")
 
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
 		_, req, trigger := dispatcher.DispatchAndReportArgsForCall(0)
@@ -97,6 +98,23 @@ var _ = Describe("TagBackstop", func() {
 		_, req, _ := dispatcher.DispatchAndReportArgsForCall(0)
 		Expect(req.Repo).To(Equal("bborbe/example"),
 			"build.Request.Repo is re-split by repoFromKey and must be the bare owner/name")
+	})
+
+	It("seeds older page tags on a cold cursor so the page is not backfilled", func() {
+		// A repo with no backstop history must not dispatch its whole page one
+		// tag per cycle after the first run.
+		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2", "v1.2.1"}, nil)
+		epochs(map[string]int64{"v1.2.3": 200, "v1.2.2": 100, "v1.2.1": 50})
+
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("v1.2.3"))
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2", "v1.2.1"))
+
+		_, secondTag, err := backstop.Poll(ctx, exampleRepo, next)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secondTag).To(BeEmpty())
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
 	})
 
 	It("stays silent when every tag on the page is already dispatched", func() {
@@ -288,6 +306,7 @@ var _ = Describe("TagBackstop", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(tag).To(Equal("v1.2.3"))
 			Expect(next.LastBuiltTag).To(BeEmpty())
+			Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2"))
 		},
 	)
 
