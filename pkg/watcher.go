@@ -39,6 +39,17 @@ type Watcher interface {
 	// every other filter (allowlist, empty-unreleased, auto-release)
 	// still runs.
 	Poll(ctx context.Context, skipSHAUnchanged bool, scope string) error
+
+	// PollIfIdle runs one scan cycle only when no other cycle is in flight,
+	// and reports whether it ran. It returns false without running when a
+	// cycle already holds the poll mutex, so a caller that must not block —
+	// the command consumer — never waits for a running cycle: the running
+	// cycle already scans the fleet and its backstop covers a missed tag
+	// push. A waiting caller would hold the command consumer past the
+	// command's 5-minute expiry, so every later command is skipped as
+	// expired (measured 2026-12-29 on prod: the v0.187.9 tag command waited
+	// behind a 66-minute poll cycle and never dispatched).
+	PollIfIdle(ctx context.Context, skipSHAUnchanged bool, scope string) (bool, error)
 }
 
 // NewWatcher wires the watcher's collaborators.
@@ -160,6 +171,28 @@ type watcher struct {
 func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string) error {
 	w.pollMutex.Lock()
 	defer w.pollMutex.Unlock()
+	return w.pollLocked(ctx, skipSHAUnchanged, scope)
+}
+
+// PollIfIdle implements Watcher. It tries the poll mutex without waiting: a
+// cycle that is already running owns the fleet scan, so this caller returns
+// false and the running cycle (or its next tick) covers the scope. This is
+// what keeps a consumed command from holding the command consumer past the
+// command's expiry.
+func (w *watcher) PollIfIdle(
+	ctx context.Context,
+	skipSHAUnchanged bool,
+	scope string,
+) (bool, error) {
+	if !w.pollMutex.TryLock() {
+		return false, nil
+	}
+	defer w.pollMutex.Unlock()
+	return true, w.pollLocked(ctx, skipSHAUnchanged, scope)
+}
+
+// pollLocked runs one cycle. The caller holds pollMutex.
+func (w *watcher) pollLocked(ctx context.Context, skipSHAUnchanged bool, scope string) error {
 	cursorState, err := LoadCursor(ctx, w.cursorPath)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "load cursor path=%s", w.cursorPath)
@@ -489,6 +522,7 @@ func (w *watcher) runBackstop(ctx context.Context, repo Repo, cursorState *Curso
 		cursor = BackstopCursor{
 			DispatchedTags: state.DispatchedTags,
 			LastBuiltTag:   state.LastBuiltTag,
+			FloorEpoch:     state.FloorEpoch,
 		}
 	}
 	next, tag, err := w.backstop.Poll(ctx, repo, cursor)
@@ -498,12 +532,14 @@ func (w *watcher) runBackstop(ctx context.Context, repo Repo, cursorState *Curso
 		glog.V(2).Infof("tag backstop failed repo=%s err=%v", repo.Key(), err)
 		return
 	}
-	if state == nil && tag == "" && len(next.DispatchedTags) == 0 && next.LastBuiltTag == "" {
+	if state == nil && tag == "" && len(next.DispatchedTags) == 0 &&
+		next.LastBuiltTag == "" && next.FloorEpoch == 0 {
 		return
 	}
 	state = w.repoState(cursorState, repo.Key())
 	state.DispatchedTags = next.DispatchedTags
 	state.LastBuiltTag = next.LastBuiltTag
+	state.FloorEpoch = next.FloorEpoch
 }
 
 // repoState returns the cursor entry for key, creating it on first use.

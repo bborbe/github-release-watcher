@@ -187,4 +187,8 @@ func (p *panickingWatcher) Poll(_ context.Context, _ bool, _ string) error {
 	panic("panickingWatcher: handler should never reach me")
 }
 
+func (p *panickingWatcher) PollIfIdle(_ context.Context, _ bool, _ string) (bool, error) {
+	panic("panickingWatcher: handler should never reach me")
+}
+
 var _ pkg.Watcher = (*panickingWatcher)(nil)

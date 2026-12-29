@@ -87,13 +87,28 @@ func runTriggerReleaseCheck(
 			)
 		}
 	}
-	if err := watcher.Poll(ctx, cmd.Force, cmd.Scope); err != nil {
+	// PollIfIdle, not Poll: a consumed command must never wait for a running
+	// poll cycle. Waiting blocks the command consumer for the whole cycle (66
+	// min measured on prod 2026-12-29) and the command's 5-minute expiry then
+	// drops every command queued behind it — including the tag dispatch
+	// above, which is why the tag was accepted and never built. The running
+	// cycle already scans the fleet and its backstop covers a missed tag
+	// push, so skipping the command-triggered poll loses nothing.
+	ran, err := watcher.PollIfIdle(ctx, cmd.Force, cmd.Scope)
+	if err != nil {
 		// Transient: rate-limited, GitHub 5xx, cursor read error, etc.
 		// Framework emits Failure on the result topic, Kafka redelivers.
 		// The Watcher already logged per-cycle state; we just propagate.
 		return nil, nil, errors.Wrapf(
 			ctx, err, "poll cycle from trigger scope=%q force=%t", cmd.Scope, cmd.Force,
 		)
+	}
+	if !ran {
+		glog.V(2).Infof(
+			"trigger executor: poll skipped repo=%s tag=%s reason=poll_cycle_running scope=%q force=%t",
+			cmd.Scope, cmd.Tag, cmd.Scope, cmd.Force,
+		)
+		return nil, nil, nil
 	}
 	glog.V(2).Infof(
 		"trigger executor: poll cycle complete scope=%q force=%t",

@@ -25,6 +25,21 @@ type Watcher struct {
 	pollReturnsOnCall map[int]struct {
 		result1 error
 	}
+	PollIfIdleStub        func(context.Context, bool, string) (bool, error)
+	pollIfIdleMutex       sync.RWMutex
+	pollIfIdleArgsForCall []struct {
+		arg1 context.Context
+		arg2 bool
+		arg3 string
+	}
+	pollIfIdleReturns struct {
+		result1 bool
+		result2 error
+	}
+	pollIfIdleReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
@@ -90,6 +105,72 @@ func (fake *Watcher) PollReturnsOnCall(i int, result1 error) {
 	fake.pollReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *Watcher) PollIfIdle(arg1 context.Context, arg2 bool, arg3 string) (bool, error) {
+	fake.pollIfIdleMutex.Lock()
+	ret, specificReturn := fake.pollIfIdleReturnsOnCall[len(fake.pollIfIdleArgsForCall)]
+	fake.pollIfIdleArgsForCall = append(fake.pollIfIdleArgsForCall, struct {
+		arg1 context.Context
+		arg2 bool
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.PollIfIdleStub
+	fakeReturns := fake.pollIfIdleReturns
+	fake.recordInvocation("PollIfIdle", []interface{}{arg1, arg2, arg3})
+	fake.pollIfIdleMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *Watcher) PollIfIdleCallCount() int {
+	fake.pollIfIdleMutex.RLock()
+	defer fake.pollIfIdleMutex.RUnlock()
+	return len(fake.pollIfIdleArgsForCall)
+}
+
+func (fake *Watcher) PollIfIdleCalls(stub func(context.Context, bool, string) (bool, error)) {
+	fake.pollIfIdleMutex.Lock()
+	defer fake.pollIfIdleMutex.Unlock()
+	fake.PollIfIdleStub = stub
+}
+
+func (fake *Watcher) PollIfIdleArgsForCall(i int) (context.Context, bool, string) {
+	fake.pollIfIdleMutex.RLock()
+	defer fake.pollIfIdleMutex.RUnlock()
+	argsForCall := fake.pollIfIdleArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *Watcher) PollIfIdleReturns(result1 bool, result2 error) {
+	fake.pollIfIdleMutex.Lock()
+	defer fake.pollIfIdleMutex.Unlock()
+	fake.PollIfIdleStub = nil
+	fake.pollIfIdleReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Watcher) PollIfIdleReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.pollIfIdleMutex.Lock()
+	defer fake.pollIfIdleMutex.Unlock()
+	fake.PollIfIdleStub = nil
+	if fake.pollIfIdleReturnsOnCall == nil {
+		fake.pollIfIdleReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.pollIfIdleReturnsOnCall[i] = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *Watcher) Invocations() map[string][][]interface{} {

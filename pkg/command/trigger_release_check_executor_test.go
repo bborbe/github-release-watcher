@@ -109,10 +109,10 @@ var _ = Describe("NewTriggerReleaseCheckCommandExecutor", func() {
 			// in unmarshalAndValidate, so for outcomeSkipped Poll must
 			// NOT have been called (0 == the default zero call count).
 			if expectOutcome == outcomeSkipped {
-				Expect(watcher.PollCallCount()).To(Equal(0),
+				Expect(watcher.PollIfIdleCallCount()).To(Equal(0),
 					"skipped payloads must not invoke Watcher.Poll")
 			} else {
-				Expect(watcher.PollCallCount()).To(Equal(1),
+				Expect(watcher.PollIfIdleCallCount()).To(Equal(1),
 					"valid payloads must invoke Watcher.Poll exactly once")
 			}
 		},
@@ -139,7 +139,7 @@ var _ = Describe("NewTriggerReleaseCheckCommandExecutor", func() {
 		),
 		Entry("watcher returns error → wrapped err (not skipped)",
 			func(w *mocks.Watcher) {
-				w.PollReturns(errors.Errorf(ctx, "rate limited"))
+				w.PollIfIdleReturns(true, errors.Errorf(ctx, "rate limited"))
 			},
 			newCommandObject(command.TriggerReleaseCheckCommand{}),
 			outcomeWrappedErr,
@@ -171,8 +171,8 @@ var _ = Describe("executor force flag plumbing (spec 071)", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(watcher.PollCallCount()).To(Equal(1))
-		_, skip, scope := watcher.PollArgsForCall(0)
+		Expect(watcher.PollIfIdleCallCount()).To(Equal(1))
+		_, skip, scope := watcher.PollIfIdleArgsForCall(0)
 		Expect(skip).To(BeTrue())
 		Expect(scope).To(BeEmpty())
 	})
@@ -190,8 +190,8 @@ var _ = Describe("executor force flag plumbing (spec 071)", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(watcher.PollCallCount()).To(Equal(1))
-		_, skip, scope := watcher.PollArgsForCall(0)
+		Expect(watcher.PollIfIdleCallCount()).To(Equal(1))
+		_, skip, scope := watcher.PollIfIdleArgsForCall(0)
 		Expect(skip).To(BeFalse())
 		Expect(scope).To(BeEmpty())
 	})
@@ -202,7 +202,7 @@ var _ = Describe("executor force flag plumbing (spec 071)", func() {
 	// `force=<bool>` substring lands in the success log path. This avoids
 	// inventing glog-capture test infrastructure the repo does not have.
 	It("force=true wrap message contains force=true", func() {
-		watcher.PollReturns(errors.Errorf(ctx, "rate limited"))
+		watcher.PollIfIdleReturns(true, errors.Errorf(ctx, "rate limited"))
 		commandObject := newCommandObject(
 			command.TriggerReleaseCheckCommand{Force: true},
 		)
@@ -218,7 +218,7 @@ var _ = Describe("executor force flag plumbing (spec 071)", func() {
 	})
 
 	It("force=false wrap message contains force=false", func() {
-		watcher.PollReturns(errors.Errorf(ctx, "rate limited"))
+		watcher.PollIfIdleReturns(true, errors.Errorf(ctx, "rate limited"))
 		commandObject := newCommandObject(
 			command.TriggerReleaseCheckCommand{Force: false},
 		)
@@ -259,10 +259,10 @@ var _ = Describe("executor crash recovery (spec 067 AC 19)", func() {
 		// context-cancelled error — same shape as a real watcher that
 		// gets SIGKILL'd in mid-Poll.
 		killedCtx, cancel := context.WithCancel(ctx)
-		watcher.PollStub = func(c context.Context, _ bool, _ string) error {
+		watcher.PollIfIdleStub = func(c context.Context, _ bool, _ string) (bool, error) {
 			// Cancel mid-call, then return the context error like a real Watcher would.
 			cancel()
-			return c.Err()
+			return false, c.Err()
 		}
 
 		cmd := command.TriggerReleaseCheckCommand{Scope: "bborbe/repo"}
@@ -277,19 +277,19 @@ var _ = Describe("executor crash recovery (spec 067 AC 19)", func() {
 			"killed invocation must NOT be classified as Skipped (transient, not deliberate)")
 		Expect(err.Error()).To(ContainSubstring("poll cycle from trigger"),
 			"killed invocation must be wrapped with poll-cycle context")
-		Expect(watcher.PollCallCount()).To(Equal(1),
+		Expect(watcher.PollIfIdleCallCount()).To(Equal(1),
 			"killed invocation must have called Poll once before failing")
 
 		// Round 2: fresh context, fresh Watcher (PollReturns(nil)).
 		// The same commandObject is reused (Kafka would redeliver it as-is).
 		freshWatcher := new(mocks.Watcher)
-		freshWatcher.PollReturns(nil)
+		freshWatcher.PollIfIdleReturns(true, nil)
 
 		_, _, err = command.RunTriggerReleaseCheck(
 			context.Background(), nil, commandObject, freshWatcher, newDispatcher(),
 		)
 		Expect(err).NotTo(HaveOccurred(), "retry must succeed: %v", err)
-		Expect(freshWatcher.PollCallCount()).To(Equal(1),
+		Expect(freshWatcher.PollIfIdleCallCount()).To(Equal(1),
 			"retry must invoke Poll on the fresh Watcher exactly once")
 	})
 })
@@ -321,7 +321,7 @@ var _ = Describe("executor build dispatch on tag push", func() {
 		Expect(req.Tag).To(Equal("v1.2.3"))
 		Expect(trigger).To(Equal(build.TriggerWebhook))
 
-		Expect(watcher.PollCallCount()).To(Equal(1),
+		Expect(watcher.PollIfIdleCallCount()).To(Equal(1),
 			"the release check must still run for the same repo")
 	})
 
@@ -346,7 +346,7 @@ var _ = Describe("executor build dispatch on tag push", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, cdb.ErrCommandObjectSkipped)).To(BeFalse(),
 			"a dispatch failure is transient, not a deliberate skip")
-		Expect(watcher.PollCallCount()).To(Equal(0),
+		Expect(watcher.PollIfIdleCallCount()).To(Equal(0),
 			"the release check must not run after a failed dispatch")
 	})
 })
