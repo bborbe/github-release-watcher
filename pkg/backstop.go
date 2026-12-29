@@ -16,16 +16,24 @@ import (
 //counterfeiter:generate -o ../mocks/tag_backstop.go --fake-name TagBackstop . TagBackstop
 
 // BackstopCursor is the per-repo cursor state the poll backstop owns: the tag
-// names it has already dispatched a build for, plus the legacy single-tag
-// field that is migrated into that set on the first cycle.
+// names it has already dispatched a build for, the floor that bounds the
+// initial seeding, and the legacy single-tag field that is migrated into the
+// set on the first cycle.
 type BackstopCursor struct {
 	// DispatchedTags are the tag names the backstop has already dispatched a
 	// build for. A tag in this set is never dispatched again.
 	DispatchedTags []string
 	// LastBuiltTag is the legacy single-tag cursor. It is read once: the first
-	// cycle seeds DispatchedTags with every page tag at or older than it and
+	// cycle seeds DispatchedTags with every page tag older than the newest and
 	// returns LastBuiltTag empty. Empty for any cursor already migrated.
 	LastBuiltTag string
+	// FloorEpoch is the committer epoch of the newest tag on the page at the
+	// cycle that seeded DispatchedTags — the floor below which the seeding
+	// recorded every page tag as dispatched. Zero means the cursor has not
+	// been seeded yet; the next cycle seeds it (see Poll). A non-zero floor
+	// never excludes a candidate by epoch: a tag tied with the floor or cut
+	// later on an older commit is not in the set and is still dispatched.
+	FloorEpoch int64
 }
 
 // TagBackstop recovers a build whose tag-push webhook never arrived.
@@ -102,15 +110,29 @@ func (b *tagBackstop) Poll(
 		return cursor, "", nil
 	}
 	dispatched := cursor.DispatchedTags
-	if len(dispatched) == 0 {
-		seeded, err := b.seedDispatched(ctx, repo, tags, cursor.LastBuiltTag)
+	floor := cursor.FloorEpoch
+	if floor == 0 {
+		// First run for a cursor without a floor: a cold cursor, a legacy
+		// LastBuiltTag cursor, or a cursor from before the floor existed —
+		// including one already half-way through a walk back through old tags
+		// (measured on prod 2026-12-29: a restored StatefulSet cursor with a
+		// 2026-12-02 baseline rebuilt agent-claude v0.31.4, .3, .2, .1 one per
+		// cycle, filling the build node). Record every page tag older than
+		// the newest as dispatched and remember the newest tag's epoch as the
+		// floor: only the newest tag — or a tag tied with it, or one cut
+		// later on an older commit — can be a candidate.
+		seeded, newestEpoch, err := b.seedOlderThanNewest(ctx, repo, tags)
 		if err != nil {
 			return cursor, "", err
 		}
-		dispatched = seeded
+		dispatched = unionTags(dispatched, seeded)
+		floor = newestEpoch
 		cursor.LastBuiltTag = ""
 	}
-	next := BackstopCursor{DispatchedTags: pruneToPage(dispatched, tags)}
+	next := BackstopCursor{
+		DispatchedTags: pruneToPage(dispatched, tags),
+		FloorEpoch:     floor,
+	}
 	tag, err := b.dispatchNewestUndispatched(ctx, repo, tags, next.DispatchedTags)
 	if err != nil {
 		return cursor, "", err
@@ -121,80 +143,34 @@ func (b *tagBackstop) Poll(
 	return next, tag, nil
 }
 
-// seedDispatched computes the initial dispatched set when the cursor carries
-// no dispatched tags yet.
-//
-// With a legacy single-tag cursor whose tag is still on the page, every page
-// tag at or older than it is recorded as dispatched — the legacy cursor's
-// "everything up to here is done" meaning, so the first cycle after the
-// upgrade does not re-dispatch the page.
-//
-// With no usable baseline (a cold cursor, or a legacy tag no longer on the
-// page), every page tag on a commit strictly older than the newest tag is
-// recorded as dispatched: a repo with no backstop history must not backfill
-// its whole page across successive cycles. Tags tied with the newest share its
-// epoch and are not seeded, so a tied pair is still both dispatched.
-func (b *tagBackstop) seedDispatched(
-	ctx context.Context,
-	repo Repo,
-	tags []string,
-	lastBuiltTag string,
-) ([]string, error) {
-	if lastBuiltTag != "" && slices.Contains(tags, lastBuiltTag) {
-		lastEpoch, err := b.ghClient.GetCommitEpoch(ctx, repo, lastBuiltTag)
-		if err != nil {
-			return nil, errors.Wrapf(ctx, err, "epoch last built tag=%s", lastBuiltTag)
-		}
-		return b.seedWhere(ctx, repo, tags, func(epoch int64) bool {
-			return epoch <= lastEpoch
-		})
-	}
-	return b.seedOlderThanNewest(ctx, repo, tags)
-}
-
-// seedWhere resolves every page tag's epoch and returns the tags matching keep.
-func (b *tagBackstop) seedWhere(
-	ctx context.Context,
-	repo Repo,
-	tags []string,
-	keep func(epoch int64) bool,
-) ([]string, error) {
-	seeded := make([]string, 0, len(tags))
-	for _, tag := range tags {
-		select {
-		case <-ctx.Done():
-			return nil, errors.Wrapf(ctx, ctx.Err(), "seed tags cancelled")
-		default:
-		}
-		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
-		if err != nil {
-			return nil, errors.Wrapf(ctx, err, "epoch seed tag=%s", tag)
-		}
-		if keep(epoch) {
-			seeded = append(seeded, tag)
-		}
-	}
-	return seeded, nil
-}
-
 // seedOlderThanNewest seeds every page tag on a commit strictly older than
-// the newest tag on the page.
+// the newest tag on the page and returns the newest tag's epoch as the floor.
+//
+// This is the only seeding rule, for every cursor without a floor: a cold
+// cursor, a legacy LastBuiltTag cursor, and a cursor from before the floor
+// existed (possibly half-way through a walk back through old tags). The
+// legacy single-tag baseline is deliberately not used as a "done up to here"
+// cutoff: a baseline from weeks ago leaves every tag released since then a
+// candidate, and the backstop then rebuilds them newest-first, one per cycle
+// (measured on prod 2026-12-29). Tags tied with the newest share its epoch
+// and are not seeded, so a tied pair is still both dispatched; a tag cut
+// later on an older commit is not in the set and is still dispatched.
 func (b *tagBackstop) seedOlderThanNewest(
 	ctx context.Context,
 	repo Repo,
 	tags []string,
-) ([]string, error) {
+) ([]string, int64, error) {
 	epochs := make(map[string]int64, len(tags))
 	newestEpoch := int64(-1)
 	for _, tag := range tags {
 		select {
 		case <-ctx.Done():
-			return nil, errors.Wrapf(ctx, ctx.Err(), "seed tags cancelled")
+			return nil, 0, errors.Wrapf(ctx, ctx.Err(), "seed tags cancelled")
 		default:
 		}
 		epoch, err := b.ghClient.GetCommitEpoch(ctx, repo, tag)
 		if err != nil {
-			return nil, errors.Wrapf(ctx, err, "epoch seed tag=%s", tag)
+			return nil, 0, errors.Wrapf(ctx, err, "epoch seed tag=%s", tag)
 		}
 		epochs[tag] = epoch
 		if epoch > newestEpoch {
@@ -207,7 +183,29 @@ func (b *tagBackstop) seedOlderThanNewest(
 			seeded = append(seeded, tag)
 		}
 	}
-	return seeded, nil
+	return seeded, newestEpoch, nil
+}
+
+// unionTags returns the tags of a followed by the tags of b, without
+// duplicates, keeping first-seen order.
+func unionTags(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	seen := make(map[string]struct{}, len(a)+len(b))
+	for _, tag := range a {
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	for _, tag := range b {
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	return out
 }
 
 // pruneToPage drops dispatched tags that are no longer on the scanned page.

@@ -56,6 +56,12 @@ type RepoState struct {
 	// cut on an older commit is dispatched when it is not in the set. Omitted
 	// when empty.
 	DispatchedTags []string `json:"dispatched_tags,omitempty"`
+	// FloorEpoch is the committer epoch of the newest tag at the cycle that
+	// seeded DispatchedTags (see BackstopCursor.FloorEpoch). Zero on a cursor
+	// not seeded yet — cold, legacy, or from before the floor existed — and
+	// the next cycle seeds it: every page tag older than the newest is
+	// recorded as dispatched and the floor is set. Omitted when zero.
+	FloorEpoch int64 `json:"floor_epoch,omitempty"`
 	// NoReleasableSHA is the head SHA whose commit range held nothing to
 	// release. While the head stays there the range is not read again. It is
 	// separate from LastSeenMasterSHA, which means "a task was published". A
