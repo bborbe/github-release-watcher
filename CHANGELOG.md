@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.19.2
 
 - fix: record the poll backstop's dispatched tags as a set in the cursor (`dispatched_tags`) instead of one `last_built_tag`, so two tags tied on one commit are both dispatched across successive poll cycles and a tag cut on a commit older than the cursor is dispatched when it was never dispatched before; a legacy single-tag cursor seeds the set with every page tag at or older than it on the first cycle, and dispatched entries are pruned to the scanned page
 
