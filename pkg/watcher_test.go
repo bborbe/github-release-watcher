@@ -1051,3 +1051,72 @@ var _ = Describe("pkg.Watcher.Poll serialises overlapping cycles", func() {
 			"the waiting cycle must reload the cursor the first cycle saved")
 	})
 })
+
+var _ = Describe("pkg.Watcher.PollIfIdle", func() {
+	var (
+		ctx        context.Context
+		ghClient   *mocks.GitHubClient
+		publisher  *mocks.TaskPublisher
+		metrics    *mocks.Metrics
+		backstop   *mocks.TagBackstop
+		cursorPath string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		ghClient = new(mocks.GitHubClient)
+		publisher = new(mocks.TaskPublisher)
+		metrics = new(mocks.Metrics)
+		backstop = new(mocks.TagBackstop)
+		cursorPath = filepath.Join(GinkgoT().TempDir(), "cursor.json")
+
+		ghClient.ListReposReturns(
+			[]pkg.Repo{{Owner: "bborbe", Name: "docker-utils"}}, nil,
+		)
+		ghClient.GetMasterSHAReturns("sha1", nil)
+		ghClient.GetChangelogContentReturns([]byte("## Unreleased\n\n"), nil)
+		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{}, nil)
+	})
+
+	It("returns false without running while a cycle holds the lock, and runs when idle", func() {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		backstop.PollStub = func(
+			_ context.Context,
+			_ pkg.Repo,
+			cursor pkg.BackstopCursor,
+		) (pkg.BackstopCursor, string, error) {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			<-release
+			return cursor, "", nil
+		}
+
+		w := pkg.NewWatcher(
+			ghClient, publisher, metrics, cursorPath, "bborbe",
+			filter.TaskCreationFilters{}, 0, backstop,
+		)
+
+		pollDone := make(chan error, 1)
+		go func() {
+			pollDone <- w.Poll(ctx, false, "")
+		}()
+		Eventually(entered).Should(BeClosed())
+
+		ran, err := w.PollIfIdle(ctx, false, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ran).To(BeFalse(), "a running cycle must make PollIfIdle skip, not wait")
+		Expect(backstop.PollCallCount()).To(Equal(1))
+
+		close(release)
+		Eventually(pollDone).Should(Receive(BeNil()))
+
+		ran, err = w.PollIfIdle(ctx, false, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ran).To(BeTrue(), "an idle watcher must run the cycle")
+		Expect(backstop.PollCallCount()).To(Equal(2))
+	})
+})
