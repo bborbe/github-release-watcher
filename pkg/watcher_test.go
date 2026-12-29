@@ -908,8 +908,10 @@ var _ = Describe("pkg.Watcher.Poll tag backstop", func() {
 		ghClient.GetMaintainerConfigReturns(maintainerconfig.MaintainerConfig{}, nil)
 	})
 
-	It("runs the backstop per repo and persists the tag it handled", func() {
-		backstop.PollReturns("v1.2.3", nil)
+	It("runs the backstop per repo and persists the cursor it returns", func() {
+		backstop.PollReturns(
+			pkg.BackstopCursor{DispatchedTags: []string{"v1.2.3"}}, "v1.2.3", nil,
+		)
 
 		w := pkg.NewWatcher(
 			ghClient, publisher, metrics, cursorPath, "bborbe",
@@ -918,20 +920,25 @@ var _ = Describe("pkg.Watcher.Poll tag backstop", func() {
 		Expect(w.Poll(ctx, false, "")).To(Succeed())
 
 		Expect(backstop.PollCallCount()).To(Equal(1))
-		_, polledRepo, lastBuilt := backstop.PollArgsForCall(0)
+		_, polledRepo, polledCursor := backstop.PollArgsForCall(0)
 		// The Repo struct, not its key: re-splitting "github.com/owner/name"
 		// downstream produced Owner="github.com" and a 404 on every call.
 		Expect(polledRepo.Owner).To(Equal("bborbe"))
 		Expect(polledRepo.Name).To(Equal("docker-utils"))
-		Expect(lastBuilt).To(BeEmpty(), "the first cycle has nothing recorded yet")
+		Expect(polledCursor).To(Equal(pkg.BackstopCursor{}),
+			"the first cycle has nothing recorded yet")
 
 		cursor, err := pkg.LoadCursor(ctx, cursorPath)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(cursor.Repos["github.com/bborbe/docker-utils"].LastBuiltTag).To(Equal("v1.2.3"))
+		Expect(
+			cursor.Repos["github.com/bborbe/docker-utils"].DispatchedTags,
+		).To(Equal([]string{"v1.2.3"}))
 	})
 
-	It("hands the recorded tag back on the next cycle so the backstop stays silent", func() {
-		backstop.PollReturns("v1.2.3", nil)
+	It("hands the dispatched set back on the next cycle so the backstop stays silent", func() {
+		backstop.PollReturns(
+			pkg.BackstopCursor{DispatchedTags: []string{"v1.2.3"}}, "v1.2.3", nil,
+		)
 
 		w := pkg.NewWatcher(
 			ghClient, publisher, metrics, cursorPath, "bborbe",
@@ -941,13 +948,13 @@ var _ = Describe("pkg.Watcher.Poll tag backstop", func() {
 		Expect(w.Poll(ctx, false, "")).To(Succeed())
 
 		Expect(backstop.PollCallCount()).To(Equal(2))
-		_, _, secondLastBuilt := backstop.PollArgsForCall(1)
-		Expect(secondLastBuilt).To(Equal("v1.2.3"),
-			"a tag already handled must be reported back so it is not re-dispatched")
+		_, _, secondCursor := backstop.PollArgsForCall(1)
+		Expect(secondCursor.DispatchedTags).To(Equal([]string{"v1.2.3"}),
+			"a tag already dispatched must be reported back so it is not re-dispatched")
 	})
 
 	It("does not create a cursor entry when the backstop handled nothing", func() {
-		backstop.PollReturns("", nil)
+		backstop.PollReturns(pkg.BackstopCursor{}, "", nil)
 
 		w := pkg.NewWatcher(
 			ghClient, publisher, metrics, cursorPath, "bborbe",

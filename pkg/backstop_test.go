@@ -19,6 +19,11 @@ import (
 // what the cursor is stored under, and the struct is what Poll now takes.
 var exampleRepo = pkg.Repo{Owner: "bborbe", Name: "example"}
 
+// cursorOf builds a backstop cursor whose dispatched set holds tags.
+func cursorOf(tags ...string) pkg.BackstopCursor {
+	return pkg.BackstopCursor{DispatchedTags: tags}
+}
+
 var _ = Describe("TagBackstop", func() {
 	var (
 		ctx        context.Context
@@ -55,9 +60,11 @@ var _ = Describe("TagBackstop", func() {
 		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2"}, nil)
 		epochs(map[string]int64{"v1.2.3": 200, "v1.2.2": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.2.3"))
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2"),
+			"the older page tags are seeded on a cold cursor, not backfilled later")
 
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
 		_, req, trigger := dispatcher.DispatchAndReportArgsForCall(0)
@@ -80,7 +87,7 @@ var _ = Describe("TagBackstop", func() {
 		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.3": 200})
 
-		_, err := backstop.Poll(ctx, exampleRepo, "")
+		_, _, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 
 		_, listed := ghClient.ListTagsArgsForCall(0)
@@ -93,22 +100,108 @@ var _ = Describe("TagBackstop", func() {
 			"build.Request.Repo is re-split by repoFromKey and must be the bare owner/name")
 	})
 
-	It("stays silent for a tag it already handled", func() {
+	It("seeds older page tags on a cold cursor so the page is not backfilled", func() {
+		// A repo with no backstop history must not dispatch its whole page one
+		// tag per cycle after the first run.
+		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2", "v1.2.1"}, nil)
+		epochs(map[string]int64{"v1.2.3": 200, "v1.2.2": 100, "v1.2.1": 50})
+
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("v1.2.3"))
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2", "v1.2.1"))
+
+		_, secondTag, err := backstop.Poll(ctx, exampleRepo, next)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secondTag).To(BeEmpty())
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
+	})
+
+	It("stays silent when every tag on the page is already dispatched", func() {
 		// Without this the backstop would re-dispatch every repo's tag on every
 		// cycle and inflate filter_skipped_total{reason="image_exists"}.
 		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2"}, nil)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3", "v1.2.2"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
+		Expect(next.DispatchedTags).To(Equal([]string{"v1.2.3", "v1.2.2"}))
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
+		Expect(ghClient.GetCommitEpochCallCount()).To(Equal(0),
+			"the steady state must not pay for an epoch call")
 	})
 
-	It("dispatches a tag whose commit is newer than the last built one", func() {
+	It("dispatches both tags tied on one commit across successive poll cycles", func() {
+		// Two tag names on one commit resolve to the same epoch. A single-tag
+		// cursor dispatched the first and then masked the second forever.
+		ghClient.ListTagsReturns([]string{"v1.2.5", "v1.2.4", "v1.2.3"}, nil)
+		epochs(map[string]int64{"v1.2.5": 100, "v1.2.4": 100, "v1.2.3": 100})
+
+		first, firstTag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(firstTag).To(Equal("v1.2.5"))
+		Expect(first.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.5"))
+
+		second, secondTag, err := backstop.Poll(ctx, exampleRepo, first)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secondTag).To(Equal("v1.2.4"))
+		Expect(second.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.5", "v1.2.4"))
+
+		_, thirdTag, err := backstop.Poll(ctx, exampleRepo, second)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(thirdTag).To(BeEmpty())
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(2))
+	})
+
+	It("dispatches a backported tag cut on a commit older than the dispatched set", func() {
+		// A hotfix cut on an old commit was dropped by the epoch filter and was
+		// never recoverable. The dispatched set, not an epoch baseline, decides.
+		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2"}, nil)
+		epochs(map[string]int64{"v1.2.3": 100, "v1.2.2": 50})
+
+		next, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("v1.2.2"))
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2"))
+	})
+
+	It("migrates a legacy single-tag cursor without re-dispatching the page", func() {
+		// The legacy cursor meant "everything up to v1.2.3 is done". Seeding the
+		// dispatched set with every page tag at or older than it preserves that
+		// meaning; only the genuinely new tag is dispatched.
+		ghClient.ListTagsReturns([]string{"v1.3.0", "v1.2.3", "v1.2.2", "v1.2.1"}, nil)
+		epochs(map[string]int64{"v1.3.0": 200, "v1.2.3": 100, "v1.2.2": 50, "v1.2.1": 40})
+
+		next, tag, err := backstop.Poll(
+			ctx, exampleRepo, pkg.BackstopCursor{LastBuiltTag: "v1.2.3"},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("v1.3.0"))
+		Expect(next.LastBuiltTag).To(BeEmpty(), "the legacy field is migrated once")
+		Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2", "v1.2.1", "v1.3.0"))
+
+		_, secondTag, err := backstop.Poll(ctx, exampleRepo, next)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secondTag).To(BeEmpty(),
+			"the older page tags were seeded, not re-dispatched on the next cycle")
+		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
+	})
+
+	It("prunes dispatched tags that are no longer on the page", func() {
+		ghClient.ListTagsReturns([]string{"v1.2.3"}, nil)
+		epochs(map[string]int64{"v1.2.3": 100})
+
+		next, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3", "v0.1.0"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(BeEmpty())
+		Expect(next.DispatchedTags).To(Equal([]string{"v1.2.3"}))
+	})
+
+	It("dispatches a tag whose commit is newer than the dispatched set", func() {
 		ghClient.ListTagsReturns([]string{"v1.3.0", "v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.3.0": 200, "v1.2.3": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.3.0"))
 	})
@@ -120,61 +213,45 @@ var _ = Describe("TagBackstop", func() {
 		ghClient.ListTagsReturns([]string{"v1.2.2", "v1.3.0", "v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.2": 50, "v1.3.0": 200, "v1.2.3": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.3.0"),
 			"the first entry is a candidate, not an answer")
 	})
 
-	It("dispatches the tag with the greatest epoch, not the first one past the cursor", func() {
-		// Two entries both beat the cursor. Dispatching the first would advance
-		// the cursor to v1.2.4 and then let the index-0 shortcut mask v1.3.0 on
-		// every later cycle, so the newest build would never fire.
+	It("dispatches the tag with the greatest epoch, not the first undispatched one", func() {
+		// Two entries are both undispatched. Dispatching the first would let a
+		// smaller-epoch tag win and delay the newest build.
 		ghClient.ListTagsReturns([]string{"v1.2.4", "v1.3.0", "v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.4": 100, "v1.3.0": 200, "v1.2.3": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.3.0"))
 	})
 
-	It("stays silent when the cursor is the first entry and a newer tag sits deeper", func() {
-		// Pins the accepted trade-off documented on the index-0 shortcut: the
-		// one-call steady state trusts API ordering, so a reordered page with the
-		// cursor first is not scanned. Asserted so the limit is deliberate and
-		// visible rather than discovered later.
+	It("scans past a dispatched first entry when a newer tag sits deeper", func() {
+		// The old index-0 shortcut trusted API order; set membership is now
+		// checked per entry, so a reordered page is scanned for the newest tag.
 		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.3.0"}, nil)
 		epochs(map[string]int64{"v1.2.3": 100, "v1.3.0": 200})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tag).To(BeEmpty())
-		Expect(ghClient.GetCommitEpochCallCount()).To(Equal(0),
-			"the steady-state shortcut must not pay for an epoch call")
+		Expect(tag).To(Equal("v1.3.0"))
 	})
 
 	It("dispatches a new tag name on an already-built commit", func() {
 		// The image is keyed by tag name, so v1.2.4 on v1.2.3's commit has no
-		// image yet and must build. tags[0] is deliberately not the cursor, so
-		// the index-0 shortcut cannot hide the epoch comparison.
+		// image yet and must build.
 		ghClient.ListTagsReturns([]string{"v1.2.4", "v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.4": 100, "v1.2.3": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, tag, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.2.4"))
 		Expect(ghClient.GetCommitEpochCallCount()).To(BeNumerically(">", 0),
 			"the tie must be decided by comparing epochs, not by an early return")
-	})
-
-	It("stays silent when every other tag sits on an older commit", func() {
-		ghClient.ListTagsReturns([]string{"v1.2.2", "v1.2.3"}, nil)
-		epochs(map[string]int64{"v1.2.2": 50, "v1.2.3": 100})
-
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(tag).To(BeEmpty())
-		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("stops the scan between entries when the context is cancelled mid-scan", func() {
@@ -195,7 +272,7 @@ var _ = Describe("TagBackstop", func() {
 			return 50, nil
 		}
 
-		_, err := backstop.Poll(scanCtx, exampleRepo, "v1.2.3")
+		_, _, err := backstop.Poll(scanCtx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("cancelled"))
 		Expect(candidateCalls).To(Equal(1),
@@ -203,7 +280,7 @@ var _ = Describe("TagBackstop", func() {
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
-	It("stops the fallback scan when the context is cancelled", func() {
+	It("stops the scan when the context is already cancelled", func() {
 		// The scan is the only path that can spend a whole page of API calls, so
 		// a cancelled cycle must stop there rather than keep going.
 		cancelled, cancel := context.WithCancel(context.Background())
@@ -211,27 +288,35 @@ var _ = Describe("TagBackstop", func() {
 		ghClient.ListTagsReturns([]string{"v1.2.2", "v1.2.3"}, nil)
 		epochs(map[string]int64{"v1.2.2": 50, "v1.2.3": 100})
 
-		_, err := backstop.Poll(cancelled, exampleRepo, "v1.2.3")
+		_, _, err := backstop.Poll(cancelled, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).To(HaveOccurred())
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
-	It("dispatches the newest tag when the cursor names a tag that no longer exists", func() {
-		// A deleted or rewound tag must not wedge the backstop forever.
-		ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2"}, nil)
-		epochs(map[string]int64{"v1.2.3": 200, "v1.2.2": 100})
+	It(
+		"dispatches the newest tag when the legacy cursor names a tag that no longer exists",
+		func() {
+			// A deleted or rewound tag must not wedge the backstop forever.
+			ghClient.ListTagsReturns([]string{"v1.2.3", "v1.2.2"}, nil)
+			epochs(map[string]int64{"v1.2.3": 200, "v1.2.2": 100})
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "v1.1.0")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(tag).To(Equal("v1.2.3"))
-	})
+			next, tag, err := backstop.Poll(
+				ctx, exampleRepo, pkg.BackstopCursor{LastBuiltTag: "v1.1.0"},
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tag).To(Equal("v1.2.3"))
+			Expect(next.LastBuiltTag).To(BeEmpty())
+			Expect(next.DispatchedTags).To(ConsistOf("v1.2.3", "v1.2.2"))
+		},
+	)
 
 	It("stays silent when the repo has no tags", func() {
 		ghClient.ListTagsReturns(nil, nil)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
+		Expect(next).To(Equal(pkg.BackstopCursor{}))
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
@@ -242,31 +327,34 @@ var _ = Describe("TagBackstop", func() {
 			build.Result{}, errors.Errorf(ctx, "cluster unreachable"),
 		)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).To(HaveOccurred())
 		Expect(tag).To(BeEmpty(), "a failed dispatch must not be recorded as handled")
+		Expect(next.DispatchedTags).NotTo(ContainElement("v1.2.3"))
 	})
 
 	It("propagates a tag-listing failure", func() {
 		ghClient.ListTagsReturns(nil, errors.Errorf(ctx, "rate limited"))
 
-		_, err := backstop.Poll(ctx, exampleRepo, "")
+		_, _, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).To(HaveOccurred())
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
-	It("propagates a failure resolving the cursor's epoch", func() {
+	It("propagates a failure resolving the legacy cursor's epoch", func() {
 		ghClient.ListTagsReturns([]string{"v1.3.0", "v1.2.3"}, nil)
 		ghClient.GetCommitEpochReturns(0, errors.Errorf(ctx, "boom"))
 
-		_, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, _, err := backstop.Poll(
+			ctx, exampleRepo, pkg.BackstopCursor{LastBuiltTag: "v1.2.3"},
+		)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("epoch last built tag="))
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
 	})
 
 	It("propagates a failure resolving a candidate tag's epoch", func() {
-		// Distinct from the cursor failure above: the two wrap different
+		// Distinct from the legacy-cursor failure above: the two wrap different
 		// messages, and only one of them means the cursor is unusable.
 		ghClient.ListTagsReturns([]string{"v1.3.0", "v1.2.3"}, nil)
 		ghClient.GetCommitEpochStub = func(_ context.Context, _ pkg.Repo, ref string) (int64, error) {
@@ -276,7 +364,7 @@ var _ = Describe("TagBackstop", func() {
 			return 0, errors.Errorf(ctx, "boom")
 		}
 
-		_, err := backstop.Poll(ctx, exampleRepo, "v1.2.3")
+		_, _, err := backstop.Poll(ctx, exampleRepo, cursorOf("v1.2.3"))
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("epoch candidate tag="))
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(0))
@@ -293,10 +381,11 @@ var _ = Describe("TagBackstop", func() {
 			build.Result{Reason: build.ReasonUnrenderedToken}, nil,
 		)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty(),
-			"a fault skip must leave the cursor alone so the next cycle retries")
+			"a fault skip must leave the dispatched set alone so the next cycle retries")
+		Expect(next.DispatchedTags).NotTo(ContainElement("v1.2.3"))
 	})
 
 	It("does not record a tag the build cap deferred", func() {
@@ -306,10 +395,11 @@ var _ = Describe("TagBackstop", func() {
 			build.Result{Reason: build.ReasonBuildCapReached}, nil,
 		)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty(),
 			"a deferral is a queue, not a finished build")
+		Expect(next.DispatchedTags).NotTo(ContainElement("v1.2.3"))
 	})
 
 	It("records a tag whose image is already published", func() {
@@ -319,10 +409,11 @@ var _ = Describe("TagBackstop", func() {
 			build.Result{Reason: build.ReasonImageExists}, nil,
 		)
 
-		tag, err := backstop.Poll(ctx, exampleRepo, "")
+		next, tag, err := backstop.Poll(ctx, exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(Equal("v1.2.3"),
 			"an existing image is settled — retrying it every cycle is the spam this avoids")
+		Expect(next.DispatchedTags).To(Equal([]string{"v1.2.3"}))
 	})
 })
 
@@ -330,8 +421,9 @@ var _ = Describe("NewTagBackstop", func() {
 	It("returns a no-op backstop when there is no dispatcher", func() {
 		backstop := pkg.NewTagBackstop(new(mocks.GitHubClient), nil)
 
-		tag, err := backstop.Poll(context.Background(), exampleRepo, "")
+		next, tag, err := backstop.Poll(context.Background(), exampleRepo, pkg.BackstopCursor{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tag).To(BeEmpty())
+		Expect(next).To(Equal(pkg.BackstopCursor{}))
 	})
 })
