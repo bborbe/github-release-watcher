@@ -114,7 +114,7 @@ var _ = Describe("pkg.ResultCollector", func() {
 			RequestID: "req-old",
 			Success:   true,
 		})).To(Succeed())
-		now = libtime.NewDateTime(2026, time.December, 29, 12, 11, 0, 0, time.UTC)
+		now = libtime.NewDateTime(2026, time.December, 29, 13, 1, 0, 0, time.UTC)
 		Expect(collector.HandleResult(context.Background(), base.Result{
 			RequestID: "req-new",
 			Success:   true,

@@ -190,6 +190,11 @@ func (w *watcher) Poll(ctx context.Context, skipSHAUnchanged bool, scope string)
 	}
 	w.metrics.IncReposScanned(len(repos))
 
+	// Settle earlier cycles first: a result that arrived after its own cycle
+	// stopped waiting must advance the cursor before the SHA filter reads it,
+	// otherwise the repo is re-emitted although its task file exists.
+	w.awaitPublishResults(ctx, cursorState, pendingRequests(cursorState, repos))
+
 	// Compose cycle-specific SHAUnchangedFilter into the chain unless the
 	// caller forced the cycle (spec 071). All other filters in
 	// w.taskCreationFilter are unaffected on both code paths.
@@ -398,6 +403,21 @@ func (w *watcher) awaitPublishResults(
 			string(requestID),
 		)
 	}
+}
+
+// pendingRequests returns the still unconfirmed publishes of earlier cycles for
+// the repos of this cycle. Repos outside the cycle are left alone so a
+// webhook-scoped check never waits for another repo's result.
+func pendingRequests(cursorState *Cursor, repos []Repo) map[base.RequestID]string {
+	pending := make(map[base.RequestID]string)
+	for _, repo := range repos {
+		state := cursorState.Repos[repo.Key()]
+		if state == nil || state.PendingRequestID == "" {
+			continue
+		}
+		pending[base.RequestID(state.PendingRequestID)] = repo.Key()
+	}
+	return pending
 }
 
 // isTaskAlreadyExistsMessage reports whether a create-task Failure result is

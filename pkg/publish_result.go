@@ -52,10 +52,10 @@ type bufferedResult struct {
 	receivedAt libtime.DateTime
 }
 
-// resultBufferTTL bounds how long an unclaimed result is kept. It is longer
-// than the watcher's result wait timeout so a result that arrives between two
-// Await calls is still delivered.
-const resultBufferTTL = 10 * time.Minute
+// resultBufferTTL bounds how long an unclaimed result is kept. It must exceed
+// the poll interval (20m on prod): a result that arrives after its own cycle
+// stopped waiting is claimed at the start of the next cycle.
+const resultBufferTTL = time.Hour
 
 // NewResultCollector returns an empty ResultCollector. The clock is injected so
 // tests can fix the current time (libtime go-time rule: never time.Now() in

@@ -204,4 +204,25 @@ var _ = Describe("pkg.Watcher record-after-success", func() {
 			Expect(publisher.PublishCreateCallCount()).To(Equal(1))
 		},
 	)
+
+	It("settles a late success at the start of the next poll without re-emitting", func() {
+		publisher.PublishCreateReturns("req-late", true)
+		awaiter.AwaitReturnsOnCall(0, nil)
+		awaiter.AwaitReturnsOnCall(1, map[base.RequestID]base.Result{
+			"req-late": {RequestID: "req-late", Success: true},
+		})
+
+		w := newWatcher()
+		Expect(w.Poll(ctx, false, "")).To(Succeed())
+		Expect(w.Poll(ctx, false, "")).To(Succeed())
+
+		Expect(publisher.PublishCreateCallCount()).To(Equal(1))
+		_, awaited := awaiter.AwaitArgsForCall(1)
+		Expect(awaited).To(ConsistOf(base.RequestID("req-late")))
+		loaded, err := pkg.LoadCursor(ctx, cursorPath)
+		Expect(err).NotTo(HaveOccurred())
+		state := loaded.Repos["github.com/bborbe/docker-utils"]
+		Expect(state.LastSeenMasterSHA).To(Equal(headSHA))
+		Expect(state.PendingRequestID).To(BeEmpty())
+	})
 })

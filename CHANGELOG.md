@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- fix: advance the repo's cursor only once the create-task result confirms the task file exists (record-after-success) — the watcher publishes each CreateTaskCommand with its own request id, records a pending SHA instead of `last_seen_master_sha`, and waits up to `RESULT_WAIT_TIMEOUT` (default 30s) for the result on `agent-task-v1-result`; a failed or missing result leaves the repo pending so the next poll re-emits instead of skipping it as sha-unchanged, and a benign `ErrTaskAlreadyExists` failure counts as materialised
+- fix: advance the repo's cursor only once the create-task result confirms the task file exists (record-after-success) — the watcher publishes each CreateTaskCommand with its own request id, records a pending SHA instead of `last_seen_master_sha`, and waits up to `RESULT_WAIT_TIMEOUT` (default 30s) for the result on `agent-task-v1-result`; a failed or missing result leaves the repo pending; the next poll first settles a late result and otherwise re-emits instead of skipping it as sha-unchanged, and a benign `ErrTaskAlreadyExists` failure counts as materialised
 
 ## v0.19.3
 
