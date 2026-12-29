@@ -23,6 +23,7 @@ import (
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/auth"
+	"github.com/bborbe/github-release-watcher/pkg/build"
 	"github.com/bborbe/github-release-watcher/pkg/factory"
 	"github.com/bborbe/github-release-watcher/pkg/filter"
 	libhttp "github.com/bborbe/http"
@@ -73,6 +74,7 @@ type application struct {
 	WebhookSecret      string `required:"false" arg:"webhook-secret"       env:"WEBHOOK_SECRET"       usage:"GitHub webhook secret for HMAC verification of /webhook/github-release"                                                                                                              display:"length"`
 	WebhookMinInterval string `required:"false" arg:"webhook-min-interval" env:"WEBHOOK_MIN_INTERVAL" usage:"Min interval between webhook-triggered release-checks per repo (collapses push storms)"                                                                                                               default:"1m"`
 	QuotaMinRemaining  int    `required:"false" arg:"quota-min-remaining"  env:"QUOTA_MIN_REMAINING"  usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (graceful degradation — webhook scoped checks still run). 0 disables the gate."                  default:"2000"`
+	BuildMaxConcurrent string `required:"false" arg:"build-max-concurrent" env:"BUILD_MAX_CONCURRENT" usage:"Maximum concurrent build Jobs per tag (positive integer; unset or invalid keeps the default of 3)"                                                                                                      default:"3"`
 	TriggerHandler     http.Handler
 	WebhookHandler     http.Handler
 }
@@ -149,6 +151,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		metrics,
 		a.AppID,
 		a.InstallationID,
+		build.ParseMaxConcurrent(a.BuildMaxConcurrent),
 	)
 
 	w := factory.CreateWatcher(
