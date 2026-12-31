@@ -22,6 +22,7 @@ import (
 	"github.com/bborbe/github-release-watcher/pkg/factory"
 	"github.com/bborbe/github-release-watcher/pkg/filter"
 	libkafka "github.com/bborbe/kafka"
+	libkv "github.com/bborbe/kv"
 	libsentry "github.com/bborbe/sentry"
 	"github.com/bborbe/service"
 	libtime "github.com/bborbe/time"
@@ -37,7 +38,8 @@ func main() {
 // NewApplication creates an Application with default dependencies.
 func NewApplication() *Application {
 	return &Application{
-		CreateWatcher: factory.CreateWatcher,
+		CreateWatcher:     factory.CreateWatcher,
+		SeedResultOffsets: pkg.SeedResultConsumerOffsets,
 		CreateProducer: func(ctx context.Context, brokers libkafka.Brokers, name string) (libkafka.SyncProducer, error) {
 			return libkafka.NewSyncProducerWithName(ctx, brokers, name)
 		},
@@ -66,7 +68,19 @@ type Application struct {
 	ResultWaitTimeout string           `required:"false" arg:"result-wait-timeout" env:"RESULT_WAIT_TIMEOUT" usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                              default:"30s"`
 	CreateWatcher     WatcherFactory
 	CreateProducer    ProducerFactory
+	SeedResultOffsets ResultOffsetSeeder
 }
+
+// ResultOffsetSeeder seeds the result consumer's offset store with the result
+// topic's current high-water marks so the consumer starts at the tail instead
+// of replaying the whole result backlog. Matches pkg.SeedResultConsumerOffsets
+// so tests can substitute a stub without opening a Kafka connection.
+type ResultOffsetSeeder func(
+	ctx context.Context,
+	saramaClientProvider libkafka.SaramaClientProvider,
+	db libkv.DB,
+	topicPrefix base.TopicPrefix,
+) error
 
 // WatcherFactory creates a Watcher. Matches factory.CreateWatcher's signature
 // exactly so tests can substitute a mock-returning closure.
@@ -147,7 +161,7 @@ func (a *Application) Run(ctx context.Context, _ libsentry.Client) error {
 	// each command it publishes so the cursor advances only once the task file
 	// exists (record-after-success).
 	resultCollector, stopResultConsumer := startResultConsumer(
-		ctx, a.KafkaBrokers, a.TopicPrefix,
+		ctx, a.KafkaBrokers, a.TopicPrefix, a.SeedResultOffsets,
 	)
 	resultWaitTimeout, err := parseResultWaitTimeout(ctx, a.ResultWaitTimeout)
 	if err != nil {
@@ -193,16 +207,27 @@ func parseResultWaitTimeout(ctx context.Context, value string) (time.Duration, e
 
 // startResultConsumer starts the CQRS result consumer that feeds the watcher's
 // record-after-success awaiter and returns its collector plus a stop function
-// that shuts the consumer down and waits for it to finish.
+// that shuts the consumer down and waits for it to finish. The offset store is
+// seeded with the result topic's current high-water marks before the consumer
+// starts, so it reads the result of the command this run publishes instead of
+// replaying the whole result backlog from OffsetOldest.
 func startResultConsumer(
 	ctx context.Context,
 	brokers libkafka.Brokers,
 	topicPrefix base.TopicPrefix,
+	seedResultOffsets ResultOffsetSeeder,
 ) (pkg.ResultCollector, func()) {
 	collector := pkg.NewResultCollector(libtime.NewCurrentDateTime())
+	saramaClientProvider := libkafka.NewSaramaClientProviderNew(brokers)
+	db := pkg.NewMemDB()
+	if seedResultOffsets != nil {
+		if err := seedResultOffsets(ctx, saramaClientProvider, db, topicPrefix); err != nil {
+			glog.Warningf("run-once seed result consumer offsets: %v", err)
+		}
+	}
 	resultConsumer := factory.CreateResultConsumer(
-		libkafka.NewSaramaClientProviderNew(brokers),
-		pkg.NewMemDB(),
+		saramaClientProvider,
+		db,
 		collector,
 		topicPrefix,
 	)

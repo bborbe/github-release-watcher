@@ -164,6 +164,22 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 	// exists (record-after-success).
 	saramaClientProvider := libkafka.NewSaramaClientProviderNew(a.KafkaBrokers)
 	db := pkg.NewMemDB()
+	// Run-once creates a fresh in-memory offset store, so the result consumer
+	// would start at OffsetOldest and read the whole result backlog before
+	// reaching the result of the command this run publishes. Seed the store
+	// with the current high-water marks before publishing: every result for a
+	// command published after this snapshot is read, so no result of the run
+	// is skipped.
+	if a.RunOnce {
+		if err := pkg.SeedResultConsumerOffsets(
+			ctx,
+			saramaClientProvider,
+			db,
+			a.TopicPrefix,
+		); err != nil {
+			return errors.Wrap(ctx, err, "seed result consumer offsets")
+		}
+	}
 	resultCollector := pkg.NewResultCollector(libtime.NewCurrentDateTime())
 	resultConsumer := factory.CreateResultConsumer(
 		saramaClientProvider,
