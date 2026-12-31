@@ -192,12 +192,19 @@ type Deps struct {
 	// tokens unreplaced so a mint-template dispatch fails closed.
 	GitAppID             int64
 	GitAppInstallationID int64
+	// BuildkitdGCKeepStorage is the buildkitd --oci-worker-gc-keepstorage value
+	// appended to every rendered build Job's BUILDKITD_FLAGS. Empty means
+	// DefaultBuildkitdGCKeepStorage.
+	BuildkitdGCKeepStorage string
 }
 
 // NewDispatcher wires the dispatch pipeline.
 func NewDispatcher(d Deps) Dispatcher {
 	if d.MaxConcurrent <= 0 {
 		d.MaxConcurrent = DefaultMaxConcurrentBuilds
+	}
+	if d.BuildkitdGCKeepStorage == "" {
+		d.BuildkitdGCKeepStorage = DefaultBuildkitdGCKeepStorage
 	}
 	return &dispatcher{deps: d}
 }
@@ -564,24 +571,25 @@ func (d *dispatcher) render(
 		return batchv1.Job{}, err
 	}
 	job, err := RenderJob(ctx, raw, RenderParams{
-		JobName:              NewJobName(req.Repo, req.Tag),
-		RepoURL:              RepoURL(req.Repo),
-		Ref:                  req.Ref(),
-		Tag:                  req.Tag,
-		Dockerfile:           cfg.Dockerfile,
-		Image:                target.ImageRepository,
-		Push:                 true,
-		PushSecret:           target.PushSecret,
-		DeadlineSeconds:      cfg.DeadlineSeconds,
-		SourceDateEpoch:      epoch,
-		ServicePath:          req.ServicePath(),
-		ContextPath:          cfg.ContextPath,
-		DockerfilePath:       cfg.DockerfilePath,
-		VendorGoImage:        vendorGoImage,
-		GitSecret:            cfg.GitSecret,
-		MintImage:            cfg.MintImage,
-		GitAppID:             d.deps.GitAppID,
-		GitAppInstallationID: d.deps.GitAppInstallationID,
+		JobName:                NewJobName(req.Repo, req.Tag),
+		RepoURL:                RepoURL(req.Repo),
+		Ref:                    req.Ref(),
+		Tag:                    req.Tag,
+		Dockerfile:             cfg.Dockerfile,
+		Image:                  target.ImageRepository,
+		Push:                   true,
+		PushSecret:             target.PushSecret,
+		DeadlineSeconds:        cfg.DeadlineSeconds,
+		SourceDateEpoch:        epoch,
+		ServicePath:            req.ServicePath(),
+		ContextPath:            cfg.ContextPath,
+		DockerfilePath:         cfg.DockerfilePath,
+		VendorGoImage:          vendorGoImage,
+		BuildkitdGCKeepStorage: d.deps.BuildkitdGCKeepStorage,
+		GitSecret:              cfg.GitSecret,
+		MintImage:              cfg.MintImage,
+		GitAppID:               d.deps.GitAppID,
+		GitAppInstallationID:   d.deps.GitAppInstallationID,
 	})
 	if err != nil {
 		return batchv1.Job{}, err

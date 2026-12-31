@@ -7,6 +7,7 @@ package build_test
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	. "github.com/onsi/ginkgo/v2"
@@ -454,5 +455,78 @@ spec:
 		job, err := build.RenderJob(ctx, []byte(vendorManifest), renderParams())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(job.Spec.Template.Spec.InitContainers[1].Image).To(Equal("golang:1.27.4"))
+	})
+})
+
+var _ = Describe("RenderJob buildkitd GC keepstorage", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	const flagsManifest = `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+          env:
+            - name: BUILDKITD_FLAGS
+              value: "--oci-worker-no-process-sandbox"
+            - name: DOCKER_CONFIG
+              value: "/docker-config"
+`
+
+	It("appends the keepstorage flag to the build container's BUILDKITD_FLAGS", func() {
+		p := renderParams()
+		p.BuildkitdGCKeepStorage = "1024,16384,6144"
+		job, err := build.RenderJob(ctx, []byte(flagsManifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Env[0].Value).
+			To(Equal("--oci-worker-no-process-sandbox --oci-worker-gc-keepstorage=1024,16384,6144"))
+	})
+
+	It("leaves the flags untouched when no keepstorage value is set", func() {
+		job, err := build.RenderJob(ctx, []byte(flagsManifest), renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Env[0].Value).
+			To(Equal("--oci-worker-no-process-sandbox"))
+	})
+
+	It("does not duplicate the flag when the manifest already carries it", func() {
+		p := renderParams()
+		p.BuildkitdGCKeepStorage = "1024,16384,6144"
+		manifest := strings.Replace(
+			flagsManifest,
+			"--oci-worker-no-process-sandbox",
+			"--oci-worker-no-process-sandbox --oci-worker-gc-keepstorage=512,1024,2048",
+			1,
+		)
+		job, err := build.RenderJob(ctx, []byte(manifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Env[0].Value).
+			To(Equal("--oci-worker-no-process-sandbox --oci-worker-gc-keepstorage=512,1024,2048"))
+	})
+
+	It("adds BUILDKITD_FLAGS when the build container has no env", func() {
+		p := renderParams()
+		p.BuildkitdGCKeepStorage = "1024,16384,6144"
+		manifest := strings.Replace(flagsManifest, `          env:
+            - name: BUILDKITD_FLAGS
+              value: "--oci-worker-no-process-sandbox"
+            - name: DOCKER_CONFIG
+              value: "/docker-config"
+`, "", 1)
+		job, err := build.RenderJob(ctx, []byte(manifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Containers[0].Env).To(HaveLen(1))
+		Expect(job.Spec.Template.Spec.Containers[0].Env[0].Name).To(Equal("BUILDKITD_FLAGS"))
+		Expect(job.Spec.Template.Spec.Containers[0].Env[0].Value).
+			To(Equal("--oci-worker-gc-keepstorage=1024,16384,6144"))
 	})
 })
