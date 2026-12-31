@@ -6,12 +6,28 @@ package pkg
 
 import (
 	stderrors "errors"
+	"io"
 	"net/http"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// rateLimitResponse builds a rate-limit response carrying headers and a
+// readable body, so the classifier can read the body the caller also reads.
+func rateLimitResponse(status int, headers map[string]string, body string) *http.Response {
+	h := http.Header{}
+	for k, v := range headers {
+		h.Set(k, v)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     h,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
 
 func apiResponse(status int, resource GitHubAPIBucketName) *http.Response {
 	h := http.Header{}
@@ -87,12 +103,13 @@ func rateLimitedValue(
 	reg *prometheus.Registry,
 	labels GitHubAPILabels,
 	bucket GitHubAPIBucketName,
+	class GitHubAPIClass,
 ) float64 {
 	return metricValue(reg, "github_api_rate_limited_total", map[string]string{
 		"service":    labels.Service,
 		"credential": labels.Credential,
 		"bucket":     string(bucket),
-		"class":      string(GitHubAPIClassUnclassified),
+		"class":      string(class),
 		"cluster":    labels.Cluster,
 	})
 }
@@ -192,7 +209,7 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		}
 		Expect(counts).To(Equal(map[string]int{
 			"github_api_calls_total":        6,
-			"github_api_rate_limited_total": 3,
+			"github_api_rate_limited_total": 9,
 		}))
 	})
 
@@ -252,7 +269,73 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
 		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore)).To(Equal(1.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(1.0))
+	})
+
+	It("labels a primary rate limit with class primary", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return rateLimitResponse(
+					http.StatusTooManyRequests,
+					map[string]string{"X-RateLimit-Remaining": "0"},
+					`{"message":"API rate limit exceeded"}`,
+				), nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(1.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary)).To(Equal(0.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
+	})
+
+	It("labels a secondary rate limit with class secondary", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return rateLimitResponse(
+					http.StatusTooManyRequests,
+					map[string]string{"Retry-After": "1"},
+					`{"message":"You have exceeded a secondary rate limit"}`,
+				), nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary)).To(Equal(1.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(0.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
+	})
+
+	It("leaves the response body readable for the caller after classifying", func() {
+		const body = `{"message":"API rate limit exceeded","documentation_url":"https://docs.github.com/rest"}`
+		resp := rateLimitResponse(
+			http.StatusTooManyRequests,
+			map[string]string{"X-RateLimit-Remaining": "0"},
+			body,
+		)
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return resp, nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/o/r", nil)
+		Expect(err).NotTo(HaveOccurred())
+		got, err := tr.RoundTrip(req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(1.0))
+
+		read, readErr := io.ReadAll(got.Body)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(string(read)).To(Equal(body))
 	})
 
 	It("counts a transport error as an error", func() {
@@ -267,7 +350,7 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
 		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore)).To(Equal(0.0))
+		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
 	})
 
 	It("does not count a redirect hop to a non-GitHub host", func() {
