@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.21.1
 
 - fix: start the run-once result consumer at the result topic's current high-water mark instead of `OffsetOldest` — run-once mode creates a fresh in-memory offset store each run, so the consumer replayed the ~1.1M-message result topic before reaching the result of the command it published and the 30s await window always expired pending; the offset store is now seeded with each partition's high-water mark before the poll publishes, so every result for a command published in the run has an offset at or above the snapshot and is consumed
 
