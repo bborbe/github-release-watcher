@@ -16,6 +16,7 @@ import (
 
 	"github.com/IBM/sarama"
 	saramamocks "github.com/IBM/sarama/mocks"
+	"github.com/bborbe/cqrs/base"
 	"github.com/bborbe/cqrs/cdb"
 	runonce "github.com/bborbe/github-release-watcher/cmd/run-once"
 	"github.com/bborbe/github-release-watcher/mocks"
@@ -23,11 +24,23 @@ import (
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	"github.com/bborbe/github-release-watcher/pkg/filter"
 	libkafka "github.com/bborbe/kafka"
+	libkv "github.com/bborbe/kv"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/format"
 	"github.com/onsi/gomega/gexec"
 )
+
+// noopSeedResultOffsets skips the result-offset seeding so Run() does not open
+// a Kafka connection while the watcher is a mock.
+func noopSeedResultOffsets(
+	context.Context,
+	libkafka.SaramaClientProvider,
+	libkv.DB,
+	base.TopicPrefix,
+) error {
+	return nil
+}
 
 // generateTestPEM produces a fresh 2048-bit RSA PEM block for testing.
 func generateTestPEM() []byte {
@@ -66,15 +79,16 @@ var _ = Describe("Run", func() {
 		ctx = context.Background()
 		watcherMock = &mocks.Watcher{}
 		app = &runonce.Application{
-			Stage:          "dev",
-			Owner:          "test-owner",
-			RepoAllowlist:  "github.com/owner/repo",
-			CursorPath:     "/tmp/cursor.json",
-			KafkaBrokers:   libkafka.Brokers{"localhost:9092"},
-			AppID:          1,
-			InstallationID: 2,
-			PEMKey:         string(generateTestPEM()),
-			CreateProducer: fakeProducerFactory(GinkgoT()),
+			Stage:             "dev",
+			Owner:             "test-owner",
+			RepoAllowlist:     "github.com/owner/repo",
+			CursorPath:        "/tmp/cursor.json",
+			KafkaBrokers:      libkafka.Brokers{"localhost:9092"},
+			AppID:             1,
+			InstallationID:    2,
+			PEMKey:            string(generateTestPEM()),
+			CreateProducer:    fakeProducerFactory(GinkgoT()),
+			SeedResultOffsets: noopSeedResultOffsets,
 		}
 	})
 
