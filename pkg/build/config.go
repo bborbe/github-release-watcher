@@ -127,6 +127,29 @@ func ParseMaxConcurrent(raw string) int {
 // (`hack/build-cluster.sh` requires the value; the Makefile defaults it).
 const DefaultPushSecret = "buildkit-push"
 
+// DefaultBuildkitdGCKeepStorage is the buildkitd GC policy the dispatcher
+// appends to every rendered build Job's BUILDKITD_FLAGS, in the
+// --oci-worker-gc-keepstorage "Reserved,Free,Maximum" MB format.
+//
+// buildkitd's own default is derived from the node's root disk (80% of 76.4 GiB
+// ≈ 61 GB max, 20% ≈ 15 GB min free on nuke-k3s-prod-worker-0), so it never
+// prunes during a build and each build writes up to ~7 GB of cache into the
+// root-disk emptyDir (measured 2026-12-31: build-pod ephemeral data is
+// 97.5 GiB/day, 56.7% of the root disk growth). 1 GB reserved, prune when root
+// free < 16 GB (19.5%, above the 10% eviction line at 7.7 GB), max 6 GB used.
+const DefaultBuildkitdGCKeepStorage = "1024,16384,6144"
+
+// ParseBuildkitdGCKeepStorage returns the --oci-worker-gc-keepstorage value to
+// render. An empty value means DefaultBuildkitdGCKeepStorage, so an unset env
+// keeps the default policy instead of leaving the cache unbounded.
+func ParseBuildkitdGCKeepStorage(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return DefaultBuildkitdGCKeepStorage
+	}
+	return v
+}
+
 // DefaultDeadlineSeconds mirrors the reference renderer's BUILD_TIMEOUT default.
 const DefaultDeadlineSeconds = 3600
 

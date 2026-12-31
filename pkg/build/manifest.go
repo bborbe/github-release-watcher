@@ -15,6 +15,7 @@ import (
 
 	"github.com/bborbe/errors"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -262,6 +263,10 @@ type RenderParams struct {
 	// GitAppInstallationID is the installation id of that App. Zero leaves
 	// TokenGitAppInstallationID unreplaced so the dispatch fails closed.
 	GitAppInstallationID int64
+	// BuildkitdGCKeepStorage is the buildkitd --oci-worker-gc-keepstorage value
+	// ("Reserved,Free,Maximum" in MB) appended to the build container's
+	// BUILDKITD_FLAGS. Empty leaves the manifest's own flags untouched.
+	BuildkitdGCKeepStorage string
 }
 
 // RenderJob substitutes the canonical tokens into a raw build-job manifest and
@@ -311,10 +316,43 @@ func RenderJob(ctx context.Context, raw []byte, p RenderParams) (batchv1.Job, er
 		}
 	}
 
+	// The buildkitd cache is unbounded by default: its GC policy is derived from
+	// the node's root disk, so a build writes several GB into the root-disk
+	// emptyDir and buildkitd never prunes. Cap it here so every repo's manifest
+	// gets the same policy without a per-repo template change.
+	if p.BuildkitdGCKeepStorage != "" {
+		appendBuildkitdGCKeepStorage(&job, p.BuildkitdGCKeepStorage)
+	}
+
 	if job.Namespace == "" {
 		job.Namespace = DefaultBuildNamespace
 	}
 	return job, nil
+}
+
+// appendBuildkitdGCKeepStorage adds --oci-worker-gc-keepstorage=<value> to the
+// build container's BUILDKITD_FLAGS env. A manifest without that env gets it
+// added; a manifest that already carries the flag keeps its own value.
+func appendBuildkitdGCKeepStorage(job *batchv1.Job, keepStorage string) {
+	flag := "--oci-worker-gc-keepstorage=" + keepStorage
+	for i := range job.Spec.Template.Spec.Containers {
+		c := &job.Spec.Template.Spec.Containers[i]
+		if c.Name != "build" {
+			continue
+		}
+		for j := range c.Env {
+			if c.Env[j].Name != "BUILDKITD_FLAGS" {
+				continue
+			}
+			if strings.Contains(c.Env[j].Value, "--oci-worker-gc-keepstorage") {
+				return
+			}
+			c.Env[j].Value = strings.TrimSpace(c.Env[j].Value + " " + flag)
+			return
+		}
+		c.Env = append(c.Env, corev1.EnvVar{Name: "BUILDKITD_FLAGS", Value: flag})
+		return
+	}
 }
 
 // validate rejects a params set that would render a Job nobody can trace back to

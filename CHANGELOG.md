@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat: append `--oci-worker-gc-keepstorage` to every rendered build Job's `BUILDKITD_FLAGS` (`BUILDKITD_GC_KEEPSTORAGE`, default `1024,16384,6144` = 1 GB reserved, prune when root free < 16 GB, 6 GB max used) so the buildkitd cache on the root-disk emptyDir is bounded — buildkitd's own default is derived from the node's root disk (80% of 76.4 GiB ≈ 61 GB max, 20% ≈ 15 GB min free on `nuke-k3s-prod-worker-0`), so it never pruned during a build and each build wrote up to ~7 GB into the root disk (measured 2026-12-31: build-pod ephemeral data 97.5 GiB/day, 56.7% of the root disk growth); a manifest that already carries the flag keeps its own value
+
 ## v0.21.1
 
 - fix: start the run-once result consumer at the result topic's current high-water mark instead of `OffsetOldest` — run-once mode creates a fresh in-memory offset store each run, so the consumer replayed the ~1.1M-message result topic before reaching the result of the command it published and the 30s await window always expired pending; the offset store is now seeded with each partition's high-water mark before the poll publishes, so every result for a command published in the run has an offset at or above the snapshot and is consumed

@@ -71,13 +71,14 @@ type application struct {
 	// purposes. Empty means unprefixed topics.
 	TopicPrefix base.TopicPrefix `required:"false" arg:"topic-prefix" env:"TOPIC_PREFIX" usage:"Kafka topic prefix for CQRS topic construction"`
 
-	WebhookSecret      string `required:"false" arg:"webhook-secret"       env:"WEBHOOK_SECRET"       usage:"GitHub webhook secret for HMAC verification of /webhook/github-release"                                                                                                              display:"length"`
-	WebhookMinInterval string `required:"false" arg:"webhook-min-interval" env:"WEBHOOK_MIN_INTERVAL" usage:"Min interval between webhook-triggered release-checks per repo (collapses push storms)"                                                                                                               default:"1m"`
-	QuotaMinRemaining  int    `required:"false" arg:"quota-min-remaining"  env:"QUOTA_MIN_REMAINING"  usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (graceful degradation — webhook scoped checks still run). 0 disables the gate."                  default:"2000"`
-	ResultWaitTimeout  string `required:"false" arg:"result-wait-timeout"  env:"RESULT_WAIT_TIMEOUT"  usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                                            default:"30s"`
-	BuildMaxConcurrent string `required:"false" arg:"build-max-concurrent" env:"BUILD_MAX_CONCURRENT" usage:"Maximum concurrent build Jobs per tag (positive integer; unset or invalid keeps the default of 3)"                                                                                                    default:"3"`
-	TriggerHandler     http.Handler
-	WebhookHandler     http.Handler
+	WebhookSecret          string `required:"false" arg:"webhook-secret"           env:"WEBHOOK_SECRET"           usage:"GitHub webhook secret for HMAC verification of /webhook/github-release"                                                                                                              display:"length"`
+	WebhookMinInterval     string `required:"false" arg:"webhook-min-interval"     env:"WEBHOOK_MIN_INTERVAL"     usage:"Min interval between webhook-triggered release-checks per repo (collapses push storms)"                                                                                                               default:"1m"`
+	QuotaMinRemaining      int    `required:"false" arg:"quota-min-remaining"      env:"QUOTA_MIN_REMAINING"      usage:"Skip the full-fleet scan cycle when the shared App token's primary remaining is below this threshold (graceful degradation — webhook scoped checks still run). 0 disables the gate."                  default:"2000"`
+	ResultWaitTimeout      string `required:"false" arg:"result-wait-timeout"      env:"RESULT_WAIT_TIMEOUT"      usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                                            default:"30s"`
+	BuildMaxConcurrent     string `required:"false" arg:"build-max-concurrent"     env:"BUILD_MAX_CONCURRENT"     usage:"Maximum concurrent build Jobs per tag (positive integer; unset or invalid keeps the default of 3)"                                                                                                    default:"3"`
+	BuildkitdGCKeepStorage string `required:"false" arg:"buildkitd-gc-keepstorage" env:"BUILDKITD_GC_KEEPSTORAGE" usage:"buildkitd --oci-worker-gc-keepstorage value (Reserved,Free,Maximum in MB) appended to every build Job's BUILDKITD_FLAGS; unset keeps the default"                                                     default:"1024,16384,6144"`
+	TriggerHandler         http.Handler
+	WebhookHandler         http.Handler
 }
 
 //nolint:funlen // wires Run from validated config — extracting any chunk hurts readability without reducing complexity. 82 lines, 2 over the 80-line cap.
@@ -157,6 +158,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.AppID,
 		a.InstallationID,
 		build.ParseMaxConcurrent(a.BuildMaxConcurrent),
+		build.ParseBuildkitdGCKeepStorage(a.BuildkitdGCKeepStorage),
 	)
 
 	// Result consumer + collector: the watcher awaits the create-task result of
