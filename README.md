@@ -96,6 +96,7 @@ Body is an operator-readable header only (title + version + HEAD + changelog URL
 | `GH_TOKEN` | no | — | Legacy PAT fallback when App credentials are absent |
 | `LISTEN` | no | `:9090` | HTTP listen address (`/healthz`, `/readiness`, `/metrics`) |
 | `POLL_INTERVAL` | no | `10m` | Poll interval (Go duration string) |
+| `RESULT_WAIT_TIMEOUT` | no | `30s` | How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle |
 | `REPO_ALLOWLIST` | no | — | Comma-separated host-qualified repo allowlist (`host/owner/repo`); empty = allow-all within `OWNER` |
 | `CURSOR_PATH` | no | `/data/cursor.json` | Cursor persistence path (PVC mount) |
 | `SENTRY_DSN` | no | — | Sentry DSN for error tracking |
