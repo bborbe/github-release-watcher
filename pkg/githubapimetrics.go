@@ -6,11 +6,13 @@ package pkg
 
 import (
 	"bytes"
+	stderrors "errors"
 	"io"
 	"net/http"
 	"strings"
 
 	libhttp "github.com/bborbe/http"
+	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -128,7 +130,16 @@ func NewGitHubAPIRecorder(
 		Name: "github_api_rate_limited_total",
 		Help: "Total GitHub API responses rejected by rate limiting, by service, credential, request-path bucket, class and cluster. Counted when the status is 429, or 403 with X-RateLimit-Remaining: 0 or a Retry-After header; class is primary, secondary or unclassified from the shared bborbe/http classifier.",
 	}, []string{"service", "credential", "bucket", "class", "cluster"})
-	registerer.MustRegister(callsTotal, rateLimitedTotal)
+	loginErrorsTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "github_login_errors_total",
+		Help: "Total GitHub login errors, by service, credential and cluster. Counted on a 401 response from the GitHub API and on a failed GitHub App installation token request; a rate-limit rejection and a 5xx response are not login errors.",
+	}, []string{"service", "credential", "cluster"})
+	registerer.MustRegister(callsTotal, rateLimitedTotal, loginErrorsTotal)
+	loginErrorsTotal.WithLabelValues(
+		labels.Service,
+		labels.Credential,
+		labels.Cluster,
+	).Add(0)
 	for _, bucket := range AvailableGitHubAPIBuckets {
 		for _, outcome := range AvailableGitHubAPIOutcomes {
 			callsTotal.WithLabelValues(
@@ -153,6 +164,7 @@ func NewGitHubAPIRecorder(
 		labels:           labels,
 		callsTotal:       callsTotal,
 		rateLimitedTotal: rateLimitedTotal,
+		loginErrorsTotal: loginErrorsTotal,
 	}
 }
 
@@ -160,6 +172,7 @@ type githubAPIRecorder struct {
 	labels           GitHubAPILabels
 	callsTotal       *prometheus.CounterVec
 	rateLimitedTotal *prometheus.CounterVec
+	loginErrorsTotal *prometheus.CounterVec
 }
 
 func (r *githubAPIRecorder) Record(req *http.Request, resp *http.Response, err error) {
@@ -184,6 +197,13 @@ func (r *githubAPIRecorder) Record(req *http.Request, resp *http.Response, err e
 			r.labels.Credential,
 			string(bucket),
 			string(rateLimitClass(resp)),
+			r.labels.Cluster,
+		).Inc()
+	}
+	if IsGitHubLoginError(resp, err) {
+		r.loginErrorsTotal.WithLabelValues(
+			r.labels.Service,
+			r.labels.Credential,
 			r.labels.Cluster,
 		).Inc()
 	}
@@ -248,6 +268,24 @@ func GitHubAPIBucket(req *http.Request) GitHubAPIBucketName {
 	default:
 		return GitHubAPIBucketCore
 	}
+}
+
+// IsGitHubLoginError reports whether the round trip failed to authenticate: a
+// 401 response from the GitHub API, or a failed GitHub App installation token
+// request whose 4xx response is not a rate-limit rejection. A 5xx response, a
+// rate-limit rejection and any other transport error are not login errors.
+func IsGitHubLoginError(resp *http.Response, err error) bool {
+	if err == nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	var httpErr *ghinstallation.HTTPError
+	if !stderrors.As(err, &httpErr) || httpErr.Response == nil {
+		return false
+	}
+	if httpErr.Response.StatusCode >= http.StatusInternalServerError {
+		return false
+	}
+	return !IsGitHubRateLimited(httpErr.Response)
 }
 
 // IsGitHubRateLimited reports whether resp is a rate-limit rejection: a 429,
