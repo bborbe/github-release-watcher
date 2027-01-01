@@ -22,6 +22,7 @@ require (
 	github.com/bborbe/sentry v1.11.5
 	github.com/bborbe/service v1.12.6
 	github.com/bborbe/time v1.27.33
+	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/golang/glog v1.2.5
 	github.com/google/go-github/v84 v84.0.0
@@ -45,7 +46,6 @@ require (
 	github.com/bborbe/validation v1.5.16 // indirect
 	github.com/bborbe/vault v0.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/eapache/go-resiliency v1.7.0 // indirect

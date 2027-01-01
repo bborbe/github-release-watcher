@@ -6,10 +6,12 @@ package pkg
 
 import (
 	stderrors "errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/bradleyfalzon/ghinstallation/v2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
@@ -114,6 +116,14 @@ func rateLimitedValue(
 	})
 }
 
+func loginErrorsValue(reg *prometheus.Registry, labels GitHubAPILabels) float64 {
+	return metricValue(reg, "github_login_errors_total", map[string]string{
+		"service":    labels.Service,
+		"credential": labels.Credential,
+		"cluster":    labels.Cluster,
+	})
+}
+
 var _ = Describe("GitHubAPIBucket", func() {
 	DescribeTable(
 		"derives the bucket from the request path",
@@ -210,6 +220,7 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		Expect(counts).To(Equal(map[string]int{
 			"github_api_calls_total":        6,
 			"github_api_rate_limited_total": 9,
+			"github_login_errors_total":     1,
 		}))
 	})
 
@@ -393,6 +404,191 @@ var _ = Describe("GitHubAPIRecorder", func() {
 			set: func(int) {},
 		}
 		Expect(func() { doRequest(tr, "https://api.github.com/repos/o/r") }).NotTo(Panic())
+	})
+
+	It("pre-initialises github_login_errors_total at zero before the first error", func() {
+		NewGitHubAPIRecorder(reg, labels)
+
+		families, err := reg.Gather()
+		Expect(err).NotTo(HaveOccurred())
+		found := false
+		for _, mf := range families {
+			if mf.GetName() != "github_login_errors_total" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				got := map[string]string{}
+				for _, lp := range m.GetLabel() {
+					got[lp.GetName()] = lp.GetValue()
+				}
+				if got["service"] == labels.Service &&
+					got["credential"] == labels.Credential &&
+					got["cluster"] == labels.Cluster {
+					found = true
+					Expect(m.GetCounter().GetValue()).To(Equal(0.0))
+				}
+			}
+		}
+		Expect(found).To(BeTrue())
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("counts a 401 response as a login error and a call error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return apiResponse(http.StatusUnauthorized, "core"), nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(1.0))
+		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
+	})
+
+	It("counts a failed App installation token request as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					Response: &http.Response{StatusCode: http.StatusUnauthorized},
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(1.0))
+	})
+
+	It("does not count a 500 response as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return apiResponse(http.StatusInternalServerError, "core"), nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
+	})
+
+	It("does not count an App token HTTPError with a 500 response as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					Response: &http.Response{StatusCode: http.StatusInternalServerError},
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count an App token HTTPError with a 429 response as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					Response: &http.Response{StatusCode: http.StatusTooManyRequests},
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count an App token HTTPError with a nil response as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					RootCause: stderrors.New("connection reset"),
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count a 429 rate-limit rejection as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return apiResponse(http.StatusTooManyRequests, "core"), nil
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count an App token HTTPError with a rate-limited 403 as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				h := http.Header{}
+				h.Set("X-RateLimit-Remaining", "0")
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					Response: &http.Response{StatusCode: http.StatusForbidden, Header: h},
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count an App token HTTPError with a Retry-After 403 as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				h := http.Header{}
+				h.Set("Retry-After", "60")
+				return nil, fmt.Errorf("request installation token: %w", &ghinstallation.HTTPError{
+					Response: &http.Response{StatusCode: http.StatusForbidden, Header: h},
+				})
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
+	})
+
+	It("does not count a non-token transport error as a login error", func() {
+		tr := &rateCapturingTransport{
+			inner: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, stderrors.New("connection reset")
+			}),
+			set:      func(int) {},
+			recorder: NewGitHubAPIRecorder(reg, labels),
+		}
+
+		doRequest(tr, "https://api.github.com/repos/o/r")
+
+		Expect(loginErrorsValue(reg, labels)).To(Equal(0.0))
 	})
 })
 
