@@ -10,13 +10,16 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/github-release-watcher/pkg/build"
 	libk8s "github.com/bborbe/k8s"
 	"github.com/golang/glog"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
@@ -312,4 +315,110 @@ func repoFromKey(key string) (Repo, bool) {
 		return Repo{}, false
 	}
 	return Repo{Owner: owner, Name: name}, true
+}
+
+// buildkitdClaimComponentLabel marks the PVCs the dispatcher creates for
+// buildkitd state, so the orphan sweep touches nothing else in the namespace.
+const buildkitdClaimComponentLabel = "buildkitd-state"
+
+// buildkitdClaimGrace is how long a claim without a Job is spared: the
+// dispatcher creates the claim before the Job, so a sweep running between the
+// two would otherwise delete a claim the Job is about to mount.
+const buildkitdClaimGrace = 5 * time.Minute
+
+// NewBuildkitdVolumeClaimManager adapts the cluster clientset to
+// build.BuildkitdVolumeClaimManager — one local-path PVC per build Job, on the
+// data volume instead of the node's root-disk emptyDir.
+func NewBuildkitdVolumeClaimManager(
+	clientset kubernetes.Interface,
+) build.BuildkitdVolumeClaimManager {
+	return &buildkitdVolumeClaimManager{clientset: clientset}
+}
+
+type buildkitdVolumeClaimManager struct {
+	clientset kubernetes.Interface
+}
+
+func (m *buildkitdVolumeClaimManager) Ensure(
+	ctx context.Context, namespace, name string,
+) error {
+	claims := m.clientset.CoreV1().PersistentVolumeClaims(namespace)
+	if _, err := claims.Get(ctx, name, metav1.GetOptions{}); err == nil {
+		return nil
+	} else if !apierrors.IsNotFound(err) {
+		return errors.Wrapf(ctx, err, "get buildkitd claim %s/%s", namespace, name)
+	}
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/name":      "image-build",
+				"app.kubernetes.io/component": buildkitdClaimComponentLabel,
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("1Gi"),
+				},
+			},
+		},
+	}
+	if _, err := claims.Create(ctx, claim, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return errors.Wrapf(ctx, err, "create buildkitd claim %s/%s", namespace, name)
+	}
+	return nil
+}
+
+func (m *buildkitdVolumeClaimManager) DeleteOrphans(ctx context.Context, namespace string) error {
+	claims, err := m.clientset.CoreV1().PersistentVolumeClaims(namespace).List(
+		ctx,
+		metav1.ListOptions{
+			LabelSelector: "app.kubernetes.io/component=" + buildkitdClaimComponentLabel,
+		},
+	)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "list buildkitd claims %s", namespace)
+	}
+	if len(claims.Items) == 0 {
+		return nil
+	}
+	jobs, err := m.clientset.BatchV1().Jobs(namespace).List(
+		ctx,
+		metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=image-build"},
+	)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "list build jobs %s", namespace)
+	}
+	active := make(map[string]bool, len(jobs.Items))
+	for _, job := range jobs.Items {
+		if job.Status.Succeeded > 0 || job.Status.Failed > 0 || job.DeletionTimestamp != nil {
+			continue
+		}
+		active[job.Name] = true
+	}
+	for _, claim := range claims.Items {
+		jobName := strings.TrimSuffix(claim.Name, "-buildkitd")
+		if active[jobName] {
+			continue
+		}
+		if time.Since(claim.CreationTimestamp.Time) < buildkitdClaimGrace {
+			continue
+		}
+		if err := m.clientset.CoreV1().PersistentVolumeClaims(namespace).Delete(
+			ctx, claim.Name, metav1.DeleteOptions{},
+		); err != nil && !apierrors.IsNotFound(err) {
+			return errors.Wrapf(ctx, err, "delete buildkitd claim %s/%s", namespace, claim.Name)
+		}
+		glog.V(2).Infof(
+			"github-release-watcher buildkitd claim deleted namespace=%s claim=%s job=%s",
+			namespace, claim.Name, jobName,
+		)
+	}
+	return nil
 }

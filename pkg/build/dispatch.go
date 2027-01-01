@@ -196,6 +196,11 @@ type Deps struct {
 	// appended to every rendered build Job's BUILDKITD_FLAGS. Empty means
 	// DefaultBuildkitdGCKeepStorage.
 	BuildkitdGCKeepStorage string
+	// BuildkitdVolumeClaims, when set, moves the buildkitd state off the node's
+	// root-disk emptyDir onto a per-Job PersistentVolumeClaim on the data
+	// volume: the dispatcher creates the claim before the Job and deletes claims
+	// whose Job is gone or terminal. Nil keeps the manifest's emptyDir.
+	BuildkitdVolumeClaims BuildkitdVolumeClaimManager
 }
 
 // NewDispatcher wires the dispatch pipeline.
@@ -366,6 +371,15 @@ func (d *dispatcher) prepare(
 	req Request,
 	trigger Trigger,
 ) (Result, error) {
+	// A buildkitd claim outlives its Job's TTL; sweep the ones whose Job is gone
+	// or terminal on every dispatch so the data volume does not accumulate them.
+	if d.deps.BuildkitdVolumeClaims != nil {
+		if err := d.deps.BuildkitdVolumeClaims.DeleteOrphans(ctx, DefaultBuildNamespace); err != nil {
+			glog.V(2).Infof(
+				"github-release-watcher buildkitd claim cleanup failed repo=%s: %v", req.Repo, err,
+			)
+		}
+	}
 	cfg, err := d.deps.Configs.Config(ctx, req.Repo)
 	if err != nil {
 		return Result{},
@@ -552,6 +566,15 @@ func (d *dispatcher) credentials(
 	return creds, nil
 }
 
+// buildkitdClaimName returns the claim name for a dispatch when the claim
+// manager is enabled, or "" when the manifest's own emptyDir volume is kept.
+func (d *dispatcher) buildkitdClaimName(repo, tag string) string {
+	if d.deps.BuildkitdVolumeClaims == nil {
+		return ""
+	}
+	return BuildkitdClaimName(NewJobName(repo, tag))
+}
+
 // render assembles the canonical render params and substitutes them.
 func (d *dispatcher) render(
 	ctx context.Context,
@@ -572,6 +595,7 @@ func (d *dispatcher) render(
 	}
 	job, err := RenderJob(ctx, raw, RenderParams{
 		JobName:                NewJobName(req.Repo, req.Tag),
+		BuildkitdVolumeClaim:   d.buildkitdClaimName(req.Repo, req.Tag),
 		RepoURL:                RepoURL(req.Repo),
 		Ref:                    req.Ref(),
 		Tag:                    req.Tag,
@@ -697,6 +721,24 @@ func (d *dispatcher) create(
 	imageRef string,
 	trigger Trigger,
 ) (bool, error) {
+	// The claim must exist before the Job is created: a Job whose claim is
+	// missing parks in Pending until it is created, and the build would read as
+	// a stalled pod instead of a dispatch fault.
+	if d.deps.BuildkitdVolumeClaims != nil {
+		if err := d.deps.BuildkitdVolumeClaims.Ensure(
+			ctx, job.Namespace, BuildkitdClaimName(job.Name),
+		); err != nil {
+			d.deps.Metrics.IncBuildDispatched("error")
+			return false, errors.Wrapf(
+				ctx,
+				err,
+				"ensure buildkitd claim repo=%s tag=%s job=%s",
+				req.Repo,
+				req.Tag,
+				job.Name,
+			)
+		}
+	}
 	if err := d.deps.Jobs.Create(ctx, job); err != nil {
 		if stderrors.Is(err, ErrJobAlreadyExists) {
 			d.deps.Metrics.IncBuildDispatched("exists")

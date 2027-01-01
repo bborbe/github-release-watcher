@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat: `BUILDKITD_STATE_PVC=true` moves the buildkitd state off the node's root-disk emptyDir onto a per-Job local-path PersistentVolumeClaim on the data volume — the dispatcher creates the claim before the Job, sets `fsGroup: 1000` on the pod so the rootless build container can write it, and sweeps claims whose Job is gone or terminal; a build's in-use working set (up to ~17 GiB measured on nuke-k3s-prod-worker-0 2026-12-31 16:41Z) cannot be pruned by buildkitd's GC and fills the root disk
+
 ## v0.22.3
 
 - fix: document the `TARGET_VAULT` environment variable in the README environment table

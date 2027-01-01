@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"time"
 
 	"github.com/bborbe/github-release-watcher/pkg"
 	"github.com/bborbe/github-release-watcher/pkg/build"
@@ -197,5 +198,85 @@ var _ = Describe("BuildJobLister", func() {
 		Expect(byName["build-example-v1-2-3-annotated"].Destination).
 			To(Equal(build.Destination("dockerhub")))
 		Expect(byName["build-example-v1-2-3-plain"].Destination).To(BeEmpty())
+	})
+})
+
+var _ = Describe("BuildkitdVolumeClaimManager", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("creates the claim on Ensure and is idempotent", func() {
+		clientset := fake.NewSimpleClientset()
+		m := pkg.NewBuildkitdVolumeClaimManager(clientset)
+		Expect(m.Ensure(ctx, "build", "build-x-buildkitd")).To(Succeed())
+		Expect(m.Ensure(ctx, "build", "build-x-buildkitd")).To(Succeed())
+		claim, err := clientset.CoreV1().PersistentVolumeClaims("build").Get(
+			ctx, "build-x-buildkitd", metav1.GetOptions{},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claim.Labels["app.kubernetes.io/component"]).To(Equal("buildkitd-state"))
+	})
+
+	It("deletes a claim whose Job is gone or terminal and keeps an active one", func() {
+		old := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+		claimLabels := map[string]string{"app.kubernetes.io/component": "buildkitd-state"}
+		jobLabels := map[string]string{"app.kubernetes.io/name": "image-build"}
+		claimActive := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "build-active-buildkitd", Namespace: "build",
+			Labels: claimLabels, CreationTimestamp: old,
+		}}
+		claimDone := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "build-done-buildkitd", Namespace: "build",
+			Labels: claimLabels, CreationTimestamp: old,
+		}}
+		claimOrphan := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "build-gone-buildkitd", Namespace: "build",
+			Labels: claimLabels, CreationTimestamp: old,
+		}}
+		activeJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name: "build-active", Namespace: "build", Labels: jobLabels,
+		}}
+		doneJob := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "build-done", Namespace: "build", Labels: jobLabels,
+			},
+			Status: batchv1.JobStatus{Succeeded: 1},
+		}
+		clientset := fake.NewSimpleClientset(
+			claimActive, claimDone, claimOrphan, activeJob, doneJob,
+		)
+		m := pkg.NewBuildkitdVolumeClaimManager(clientset)
+		Expect(m.DeleteOrphans(ctx, "build")).To(Succeed())
+
+		_, err := clientset.CoreV1().PersistentVolumeClaims("build").Get(
+			ctx, "build-active-buildkitd", metav1.GetOptions{},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = clientset.CoreV1().PersistentVolumeClaims("build").Get(
+			ctx, "build-done-buildkitd", metav1.GetOptions{},
+		)
+		Expect(err).To(HaveOccurred())
+		_, err = clientset.CoreV1().PersistentVolumeClaims("build").Get(
+			ctx, "build-gone-buildkitd", metav1.GetOptions{},
+		)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("spares a fresh claim with no Job yet", func() {
+		claimLabels := map[string]string{"app.kubernetes.io/component": "buildkitd-state"}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "build-fresh-buildkitd", Namespace: "build",
+			Labels: claimLabels, CreationTimestamp: metav1.NewTime(time.Now()),
+		}}
+		clientset := fake.NewSimpleClientset(claim)
+		m := pkg.NewBuildkitdVolumeClaimManager(clientset)
+		Expect(m.DeleteOrphans(ctx, "build")).To(Succeed())
+		_, err := clientset.CoreV1().PersistentVolumeClaims("build").Get(
+			ctx, "build-fresh-buildkitd", metav1.GetOptions{},
+		)
+		Expect(err).NotTo(HaveOccurred())
 	})
 })

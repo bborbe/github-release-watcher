@@ -77,6 +77,7 @@ type application struct {
 	ResultWaitTimeout      string `required:"false" arg:"result-wait-timeout"      env:"RESULT_WAIT_TIMEOUT"      usage:"How long one poll cycle waits for the create-task results of the commands it published before leaving the repo pending for the next cycle"                                                            default:"30s"`
 	BuildMaxConcurrent     string `required:"false" arg:"build-max-concurrent"     env:"BUILD_MAX_CONCURRENT"     usage:"Maximum concurrent build Jobs per tag (positive integer; unset or invalid keeps the default of 3)"                                                                                                    default:"3"`
 	BuildkitdGCKeepStorage string `required:"false" arg:"buildkitd-gc-keepstorage" env:"BUILDKITD_GC_KEEPSTORAGE" usage:"buildkitd --oci-worker-gc-keepstorage value (Reserved,Free,Maximum in MB) appended to every build Job's BUILDKITD_FLAGS; unset keeps the default"                                                     default:"1024,16384,6144"`
+	BuildkitdStatePVC      string `required:"false" arg:"buildkitd-state-pvc"      env:"BUILDKITD_STATE_PVC"      usage:"true puts the buildkitd state on a per-Job local-path PVC (data volume) instead of the root-disk emptyDir; requires the build namespace PVC RBAC"                                                     default:""`
 	TriggerHandler         http.Handler
 	WebhookHandler         http.Handler
 }
@@ -159,6 +160,7 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.InstallationID,
 		build.ParseMaxConcurrent(a.BuildMaxConcurrent),
 		build.ParseBuildkitdGCKeepStorage(a.BuildkitdGCKeepStorage),
+		a.BuildkitdStatePVC == "true",
 	)
 
 	// Result consumer + collector: the watcher awaits the create-task result of

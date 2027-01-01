@@ -193,7 +193,12 @@ func CreateBuildDispatcher(
 	installationID int64,
 	maxConcurrent int,
 	buildkitdGCKeepStorage string,
+	buildkitdStatePVC bool,
 ) build.Dispatcher {
+	var buildkitdVolumeClaims build.BuildkitdVolumeClaimManager
+	if buildkitdStatePVC {
+		buildkitdVolumeClaims = pkg.NewBuildkitdVolumeClaimManager(clientset)
+	}
 	return build.NewDispatcher(build.Deps{
 		Manifests:              pkg.NewBuildManifestLoader(ghClient),
 		Jobs:                   pkg.NewBuildJobCreator(jobDeployer),
@@ -208,6 +213,7 @@ func CreateBuildDispatcher(
 		GitAppInstallationID:   installationID,
 		MaxConcurrent:          maxConcurrent,
 		BuildkitdGCKeepStorage: buildkitdGCKeepStorage,
+		BuildkitdVolumeClaims:  buildkitdVolumeClaims,
 	})
 }
 

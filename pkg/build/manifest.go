@@ -267,6 +267,11 @@ type RenderParams struct {
 	// ("Reserved,Free,Maximum" in MB) appended to the build container's
 	// BUILDKITD_FLAGS. Empty leaves the manifest's own flags untouched.
 	BuildkitdGCKeepStorage string
+	// BuildkitdVolumeClaim is the PersistentVolumeClaim that holds the buildkitd
+	// state on the data volume. When set, the `buildkitd` emptyDir volume is
+	// replaced by that claim and the pod gets fsGroup 1000 so the rootless
+	// build container can write it. Empty leaves the manifest's emptyDir alone.
+	BuildkitdVolumeClaim string
 }
 
 // RenderJob substitutes the canonical tokens into a raw build-job manifest and
@@ -324,6 +329,15 @@ func RenderJob(ctx context.Context, raw []byte, p RenderParams) (batchv1.Job, er
 		appendBuildkitdGCKeepStorage(&job, p.BuildkitdGCKeepStorage)
 	}
 
+	// The buildkitd state sits on the node's root disk by default (emptyDir) and
+	// the build's in-use working set cannot be pruned by buildkitd's GC: measured
+	// on nuke-k3s-prod-worker-0 2026-12-31 16:41Z, ~17 GiB written in one minute
+	// took root free to 11.6 %. Put the state on a PersistentVolumeClaim on the
+	// data volume instead.
+	if p.BuildkitdVolumeClaim != "" {
+		moveBuildkitdToClaim(&job, p.BuildkitdVolumeClaim)
+	}
+
 	if job.Namespace == "" {
 		job.Namespace = DefaultBuildNamespace
 	}
@@ -352,6 +366,37 @@ func appendBuildkitdGCKeepStorage(job *batchv1.Job, keepStorage string) {
 		}
 		c.Env = append(c.Env, corev1.EnvVar{Name: "BUILDKITD_FLAGS", Value: flag})
 		return
+	}
+}
+
+// moveBuildkitdToClaim replaces the `buildkitd` emptyDir volume with a
+// PersistentVolumeClaim and sets fsGroup 1000 so the rootless build container
+// (uid 1000) can write the claim, which kubelet mounts root-owned. A manifest
+// without a `buildkitd` volume is left untouched.
+func moveBuildkitdToClaim(job *batchv1.Job, claimName string) {
+	replaced := false
+	for i := range job.Spec.Template.Spec.Volumes {
+		v := &job.Spec.Template.Spec.Volumes[i]
+		if v.Name != "buildkitd" {
+			continue
+		}
+		v.EmptyDir = nil
+		v.HostPath = nil
+		v.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{
+			ClaimName: claimName,
+		}
+		replaced = true
+		break
+	}
+	if !replaced {
+		return
+	}
+	if job.Spec.Template.Spec.SecurityContext == nil {
+		job.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{}
+	}
+	if job.Spec.Template.Spec.SecurityContext.FSGroup == nil {
+		fsGroup := int64(1000)
+		job.Spec.Template.Spec.SecurityContext.FSGroup = &fsGroup
 	}
 }
 

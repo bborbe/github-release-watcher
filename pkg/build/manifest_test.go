@@ -530,3 +530,54 @@ spec:
 			To(Equal("--oci-worker-gc-keepstorage=1024,16384,6144"))
 	})
 })
+
+var _ = Describe("RenderJob buildkitd volume claim", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	const claimManifest = `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  template:
+    spec:
+      containers:
+        - name: build
+          image: __IMAGE__:__TAG__
+          volumeMounts:
+            - name: buildkitd
+              mountPath: /home/user/.local/share/buildkit
+      volumes:
+        - name: src
+          emptyDir: {}
+        - name: buildkitd
+          emptyDir: {}
+`
+
+	It("replaces the buildkitd emptyDir with the claim and sets fsGroup 1000", func() {
+		p := renderParams()
+		p.BuildkitdVolumeClaim = "build-x-buildkitd"
+		job, err := build.RenderJob(ctx, []byte(claimManifest), p)
+		Expect(err).NotTo(HaveOccurred())
+		volumes := job.Spec.Template.Spec.Volumes
+		Expect(volumes[1].Name).To(Equal("buildkitd"))
+		Expect(volumes[1].EmptyDir).To(BeNil())
+		Expect(volumes[1].PersistentVolumeClaim).NotTo(BeNil())
+		Expect(volumes[1].PersistentVolumeClaim.ClaimName).To(Equal("build-x-buildkitd"))
+		Expect(job.Spec.Template.Spec.SecurityContext).NotTo(BeNil())
+		Expect(job.Spec.Template.Spec.SecurityContext.FSGroup).NotTo(BeNil())
+		Expect(*job.Spec.Template.Spec.SecurityContext.FSGroup).To(Equal(int64(1000)))
+	})
+
+	It("leaves the emptyDir untouched when no claim is set", func() {
+		job, err := build.RenderJob(ctx, []byte(claimManifest), renderParams())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job.Spec.Template.Spec.Volumes[1].EmptyDir).NotTo(BeNil())
+		Expect(job.Spec.Template.Spec.Volumes[1].PersistentVolumeClaim).To(BeNil())
+		Expect(job.Spec.Template.Spec.SecurityContext).To(BeNil())
+	})
+})
