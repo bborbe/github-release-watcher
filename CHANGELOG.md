@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- chore: update github.com/bborbe/cqrs to v0.6.21, github.com/bborbe/errors to v1.7.5, github.com/bborbe/http to v1.29.3, github.com/bborbe/kafka to v1.31.1, github.com/bborbe/log to v1.7.13, github.com/bborbe/maintainer to v0.56.2, github.com/bborbe/run to v1.13.3, github.com/bborbe/sentry to v1.11.5, github.com/bborbe/service to v1.12.6, github.com/onsi/ginkgo/v2 to v2.41.1, github.com/onsi/gomega to v1.47.7
+
 ## v0.22.0
 
 - feat: append `--oci-worker-gc-keepstorage` to every rendered build Job's `BUILDKITD_FLAGS` (`BUILDKITD_GC_KEEPSTORAGE`, default `1024,16384,6144` = 1 GB reserved, prune when root free < 16 GB, 6 GB max used) so the buildkitd cache on the root-disk emptyDir is bounded — buildkitd's own default is derived from the node's root disk (80% of 76.4 GiB ≈ 61 GB max, 20% ≈ 15 GB min free on `nuke-k3s-prod-worker-0`), so it never pruned during a build and each build wrote up to ~7 GB into the root disk (measured 2026-12-31: build-pod ephemeral data 97.5 GiB/day, 56.7% of the root disk growth); a manifest that already carries the flag keeps its own value

@@ -269,7 +269,9 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
 		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(1.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified),
+		).To(Equal(1.0))
 	})
 
 	It("labels a primary rate limit with class primary", func() {
@@ -287,9 +289,15 @@ var _ = Describe("GitHubAPIRecorder", func() {
 
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary)).To(Equal(0.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary),
+		).To(Equal(1.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary),
+		).To(Equal(0.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified),
+		).To(Equal(0.0))
 	})
 
 	It("labels a secondary rate limit with class secondary", func() {
@@ -307,9 +315,15 @@ var _ = Describe("GitHubAPIRecorder", func() {
 
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary)).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(0.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassSecondary),
+		).To(Equal(1.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary),
+		).To(Equal(0.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified),
+		).To(Equal(0.0))
 	})
 
 	It("leaves the response body readable for the caller after classifying", func() {
@@ -331,7 +345,9 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		Expect(err).NotTo(HaveOccurred())
 		got, err := tr.RoundTrip(req)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary)).To(Equal(1.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassPrimary),
+		).To(Equal(1.0))
 
 		read, readErr := io.ReadAll(got.Body)
 		Expect(readErr).NotTo(HaveOccurred())
@@ -350,7 +366,9 @@ var _ = Describe("GitHubAPIRecorder", func() {
 		doRequest(tr, "https://api.github.com/repos/o/r")
 
 		Expect(callsValue(reg, labels, GitHubAPIBucketCore, "error")).To(Equal(1.0))
-		Expect(rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified)).To(Equal(0.0))
+		Expect(
+			rateLimitedValue(reg, labels, GitHubAPIBucketCore, GitHubAPIClassUnclassified),
+		).To(Equal(0.0))
 	})
 
 	It("does not count a redirect hop to a non-GitHub host", func() {

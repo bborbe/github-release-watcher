@@ -477,28 +477,31 @@ var _ = Describe("TagBackstop floor", func() {
 		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
 	})
 
-	It("stops a legacy cursor with an old LastBuiltTag from walking back through every newer tag", func() {
-		// The prod shape: the restored StatefulSet cursor carried a
-		// LastBuiltTag from weeks before; the legacy baseline seeded only tags
-		// at or older than it, so every tag released since was undispatched
-		// and the backstop rebuilt them newest-first, one per cycle.
-		ghClient.ListTagsReturns([]string{"v0.31.4", "v0.31.3", "v0.31.2", "v0.30.0"}, nil)
-		epochs(map[string]int64{"v0.31.4": 400, "v0.31.3": 300, "v0.31.2": 200, "v0.30.0": 100})
+	It(
+		"stops a legacy cursor with an old LastBuiltTag from walking back through every newer tag",
+		func() {
+			// The prod shape: the restored StatefulSet cursor carried a
+			// LastBuiltTag from weeks before; the legacy baseline seeded only tags
+			// at or older than it, so every tag released since was undispatched
+			// and the backstop rebuilt them newest-first, one per cycle.
+			ghClient.ListTagsReturns([]string{"v0.31.4", "v0.31.3", "v0.31.2", "v0.30.0"}, nil)
+			epochs(map[string]int64{"v0.31.4": 400, "v0.31.3": 300, "v0.31.2": 200, "v0.30.0": 100})
 
-		next, tag, err := backstop.Poll(
-			ctx, exampleRepo, pkg.BackstopCursor{LastBuiltTag: "v0.30.0"},
-		)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(tag).To(Equal("v0.31.4"), "only the newest tag may be dispatched")
-		Expect(next.FloorEpoch).To(Equal(int64(400)))
-		Expect(next.LastBuiltTag).To(BeEmpty())
-		Expect(next.DispatchedTags).To(ConsistOf("v0.31.4", "v0.31.3", "v0.31.2", "v0.30.0"))
+			next, tag, err := backstop.Poll(
+				ctx, exampleRepo, pkg.BackstopCursor{LastBuiltTag: "v0.30.0"},
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tag).To(Equal("v0.31.4"), "only the newest tag may be dispatched")
+			Expect(next.FloorEpoch).To(Equal(int64(400)))
+			Expect(next.LastBuiltTag).To(BeEmpty())
+			Expect(next.DispatchedTags).To(ConsistOf("v0.31.4", "v0.31.3", "v0.31.2", "v0.30.0"))
 
-		_, secondTag, err := backstop.Poll(ctx, exampleRepo, next)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(secondTag).To(BeEmpty(), "no walk back to v0.31.3, v0.31.2 or v0.30.0")
-		Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
-	})
+			_, secondTag, err := backstop.Poll(ctx, exampleRepo, next)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secondTag).To(BeEmpty(), "no walk back to v0.31.3, v0.31.2 or v0.30.0")
+			Expect(dispatcher.DispatchAndReportCallCount()).To(Equal(1))
+		},
+	)
 
 	It("stops a half-walked cursor (dispatched set, no floor) without dispatching", func() {
 		// datadir-github-release-watcher-0 at 2026-12-29: a non-empty
